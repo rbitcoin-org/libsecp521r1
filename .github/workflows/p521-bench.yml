@@ -1,0 +1,67 @@
+name: p521 CI & Benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'p521/**'
+      - '.github/workflows/p521-bench.yml'
+  pull_request:
+    paths:
+      - 'p521/**'
+      - '.github/workflows/p521-bench.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p521-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Run full p521 CI (64-bit, 32-bit, int128_struct, exhaustive 7/17/61, ASan/UBSan fuzz, Valgrind ctime, C++17)
+        run: CC=${{ matrix.compiler }} bash p521/ci/ci.sh
+      - name: Verify byte-for-byte generator & table reproducibility
+        if: matrix.compiler == 'gcc'
+        run: bash p521/ci/check_repro.sh
+      - name: Run apples-to-apples verification & field benchmarks vs secp256k1
+        run: CC=${{ matrix.compiler }} CFLAGS="-O3" bash p521/bench.sh
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run full p521 CI on ARM64
+        run: CC=gcc bash p521/ci/ci.sh
+      - name: Run ARM64 benchmarks vs secp256k1
+        run: CC=gcc CFLAGS="-O3" bash p521/bench.sh
+
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run full p521 CI on macOS Apple Silicon
+        run: CC=clang bash p521/ci/ci.sh
+      - name: Run macOS benchmarks vs secp256k1
+        run: CC=clang CFLAGS="-O3" bash p521/bench.sh
+
+  windows-msvc:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC Developer Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Run Windows MSVC CI (int128_struct & field_21x25)
+        shell: cmd
+        run: p521\ci\ci_win.bat

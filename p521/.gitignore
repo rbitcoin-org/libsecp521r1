@@ -6,5 +6,6 @@ bench-results-*.txt
 *.exe
 __pycache__/
 *.pyc
+!Makefile
 !vectors/roasbeef_packed66/*.txt
 !vectors/wycheproof/*.json
