@@ -149,7 +149,7 @@ int secp521r1_hd_derive_priv(const secp521r1_context *ctx, secp521r1_hd_xpriv *c
     ARG_CHECK(child != NULL);
     ARG_CHECK(parent != NULL);
 
-    ok = p521_hd_validate_xpriv(parent, &d) && (parent->data[7] != 255);
+    ok = p521_hd_validate_xpriv(parent, &d) & (parent->data[7] != 255);
     secp521r1_declassify(ctx, &ok, sizeof(ok));
     if (!ok) {
         memset(child, 0, sizeof(*child));
