@@ -212,6 +212,7 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
 
     /* 4. ecdh */
     CHECK(secp521r1_ec_pubkey_create(ctx, &pk2, key2) == 1);
+    SECP256K1_CHECKMEM_DEFINE(&pk2, sizeof(pk2));
     SECP256K1_CHECKMEM_UNDEFINE(key, sizeof(key));
     ret = secp521r1_ecdh(ctx, out64, &pk2, key, NULL, NULL);
     SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
@@ -390,7 +391,7 @@ int main(void) {
     printf("Running libsecp521r1 constant-time (ctime) tests...\n");
     run_modinv_ctime_tests();
     run_field_scalar_group_ctime_tests();
-    ctx = secp521r1_context_create(SECP521R1_CONTEXT_NONE);
+    ctx = secp521r1_context_create(SECP521R1_CONTEXT_DECLASSIFY);
     CHECK(ctx != NULL);
     run_api_ctime_tests(ctx);
     secp521r1_context_destroy(ctx);

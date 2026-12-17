@@ -193,11 +193,7 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
     p521_fe32_unpack_bytes(r->n, a);
     for (i = 0; i < 20; i++) all &= r->n[i];
     overflow = ((a[0] >> 1) != 0) | ((all == P521_FE_M) & (r->n[20] == P521_FE_TOPM));
-    if (overflow) {
-        SECP256K1_CHECKMEM_UNDEFINE(r, sizeof(*r));
-        return 0;
-    }
-    return 1;
+    return !overflow;
 }
 
 static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a) {

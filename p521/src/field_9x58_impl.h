@@ -268,11 +268,7 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
     all = r->n[0] & r->n[1] & r->n[2] & r->n[3] & r->n[4] & r->n[5] & r->n[6] & r->n[7];
     overflow = ((w[8] >> 9) != 0) | ((all == P521_FE_M) & (r->n[8] == P521_FE_TOPM));
     secp256k1_memclear_explicit(w, sizeof(w));
-    if (overflow) {
-        SECP256K1_CHECKMEM_UNDEFINE(r, sizeof(*r));
-        return 0;
-    }
-    return 1;
+    return !overflow;
 }
 
 static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a) {

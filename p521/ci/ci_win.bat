@@ -7,7 +7,7 @@ if not exist build mkdir build
 
 set MODS=/DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_HD /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_SILENTPAYMENTS /DENABLE_MODULE_ELLSQ
 set INC=/Iinclude /Isrc /I..\src /I..\include
-set FLAGS=/nologo /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS %MODS% %INC%
+set FLAGS=/nologo /O2 /W3 /WX /wd4146 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS %MODS% %INC%
 
 echo === [1/3] Compiling libsecp521r1 objects (MSVC int128_struct) ===
 cl %FLAGS% /c src\secp521r1.c /Fobuild\secp521r1.obj || exit /b 1
