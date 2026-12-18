@@ -88,7 +88,8 @@ static void secp256k1_scalar_verify(const secp256k1_scalar *r) {
 
 /* Constant-time conditional subtraction of n: if cond == 1, r = a - n; else r = a. */
 static void p521_sc_csub_n(uint64_t *r, const uint64_t *a, int cond) {
-    uint64_t mask = -(uint64_t)cond;
+    volatile int vcond = cond;
+    uint64_t mask = -(uint64_t)vcond;
     uint64_t borrow = 0;
     int i;
     VERIFY_CHECK(cond == 0 || cond == 1);
@@ -484,10 +485,12 @@ static void secp256k1_scalar_inverse_var(secp256k1_scalar *r, const secp256k1_sc
 
 static int secp256k1_scalar_is_zero(const secp256k1_scalar *a) {
     uint64_t acc = 0;
+    uint32_t acc32;
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < 9; i++) acc |= a->d[i];
-    return acc == 0;
+    acc32 = (uint32_t)acc | (uint32_t)(acc >> 32);
+    return acc32 == 0;
 }
 
 static int secp256k1_scalar_is_one(const secp256k1_scalar *a) {
@@ -518,8 +521,8 @@ static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
 }
 
 static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar *a) {
-    uint64_t nonzero = (uint64_t)(!secp256k1_scalar_is_zero(a));
-    uint64_t mask = -nonzero;
+    volatile int vnonzero = !secp256k1_scalar_is_zero(a);
+    uint64_t mask = -(uint64_t)vnonzero;
     uint64_t borrow = 0;
     int i;
     SECP256K1_SCALAR_VERIFY(a);
@@ -563,7 +566,8 @@ static void secp256k1_scalar_cmov(secp256k1_scalar *r, const secp256k1_scalar *a
 }
 
 static void secp256k1_scalar_half(secp256k1_scalar *r, const secp256k1_scalar *a) {
-    uint64_t mask = -(a->d[0] & 1ULL);
+    volatile int vodd = (int)(a->d[0] & 1ULL);
+    uint64_t mask = -(uint64_t)vodd;
     uint64_t t[9];
     uint64_t carry = 0;
     int i;
