@@ -179,7 +179,7 @@ int secp521r1_hd_derive_priv(const secp521r1_context *ctx, secp521r1_hd_xpriv *c
 
     secp256k1_scalar_set_b66_wide(&t, stream);
     secp256k1_scalar_add(&child_d, &d, &t);
-    ok = (!secp256k1_scalar_is_zero(&t)) & (!secp256k1_scalar_is_zero(&child_d));
+    ok = (int)(!secp256k1_scalar_is_zero(&t)) & (int)(!secp256k1_scalar_is_zero(&child_d));
     secp521r1_declassify(ctx, &ok, sizeof(ok));
     if (ok) {
         memcpy(out.data, p521_hd_header_priv, 7);

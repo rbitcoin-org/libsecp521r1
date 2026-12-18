@@ -309,7 +309,7 @@ int secp521r1_adaptor_adapt(const secp521r1_context *ctx, unsigned char *sig132,
     ARG_CHECK(adaptor_secret66 != NULL);
 
     secp256k1_scalar_set_b66(&z, presig132 + 66, &overflow);
-    valid = (!overflow) & secp256k1_scalar_set_b66_seckey(&t, adaptor_secret66);
+    valid = (int)(!overflow) & secp256k1_scalar_set_b66_seckey(&t, adaptor_secret66);
     secp256k1_scalar_add(&s, &z, &t);
 
     memmove(sig132, presig132, 66);
@@ -355,7 +355,7 @@ int secp521r1_adaptor_extract(const secp521r1_context *ctx, unsigned char *adapt
     secp256k1_scalar_set_b66(&z, presig132 + 66, &ov2);
     secp256k1_scalar_negate(&z, &z);
     secp256k1_scalar_add(&t, &s, &z);
-    ok = (!ov1) & (!ov2) & (!secp256k1_scalar_is_zero(&t));
+    ok = (int)(!ov1) & (int)(!ov2) & (int)(!secp256k1_scalar_is_zero(&t));
 
     if (adaptor_point != NULL) {
         secp256k1_ge check_T;

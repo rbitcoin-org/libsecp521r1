@@ -213,7 +213,7 @@ static int secp256k1_ecdsa_sig_sign(const secp256k1_ecmult_gen_context *ctx, sec
     secp256k1_ge_clear(&r);
     secp256k1_memclear_explicit(b, sizeof(b));
 
-    return (!secp256k1_scalar_is_zero(sigr)) & (!secp256k1_scalar_is_zero(sigs));
+    return (int)(!secp256k1_scalar_is_zero(sigr)) & (int)(!secp256k1_scalar_is_zero(sigs));
 }
 
 #endif /* SECP256K1_ECDSA_IMPL_H */

@@ -96,7 +96,7 @@ static void secp256k1_scalar_set_b66_wide(secp256k1_scalar *r, const unsigned ch
 static int secp256k1_scalar_set_b66_seckey(secp256k1_scalar *r, const unsigned char *bin) {
     int overflow;
     secp256k1_scalar_set_b66(r, bin, &overflow);
-    return (!overflow) & (!(*r == 0));
+    return (int)(!overflow) & (int)(!(*r == 0));
 }
 
 static void secp256k1_scalar_set_b64_ecdsa(secp256k1_scalar *r, const unsigned char *b) {

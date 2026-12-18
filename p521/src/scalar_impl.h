@@ -182,7 +182,7 @@ static void secp256k1_scalar_set_b66(secp256k1_scalar *r, const unsigned char *b
     }
     w[8] = ((uint64_t)bin[0] << 8) | (uint64_t)bin[1];
     hi = w[8] >> 9;
-    ov = (hi != 0) | p521_sc_gte_n(w);
+    ov = (int)(hi != 0) | p521_sc_gte_n(w);
     if (overflow != NULL) {
         *overflow = ov;
     }
@@ -194,7 +194,7 @@ static int secp256k1_scalar_set_b66_seckey(secp256k1_scalar *r, const unsigned c
     int overflow = 0;
     int valid;
     secp256k1_scalar_set_b66(r, bin, &overflow);
-    valid = (!overflow) & (!secp256k1_scalar_is_zero(r));
+    valid = (int)(!overflow) & (int)(!secp256k1_scalar_is_zero(r));
     secp256k1_scalar_cmov(r, &secp256k1_scalar_zero, !valid);
     return valid;
 }

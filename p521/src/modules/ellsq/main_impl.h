@@ -445,7 +445,7 @@ int secp521r1_ellsq_xdh(
     secp256k1_gej_clear(&shared_j);
     secp256k1_scalar_clear(&s);
 
-    return (!!ret) & valid;
+    return (int)(!!ret) & valid;
 }
 
 #endif /* P521_MODULE_ELLSQ_MAIN_H */

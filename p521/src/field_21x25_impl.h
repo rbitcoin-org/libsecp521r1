@@ -53,7 +53,7 @@ static void secp256k1_fe_impl_normalize(secp256k1_fe *r) {
     }
 
     VERIFY_CHECK((t[20] >> 22) == 0);
-    x = (t[20] >> 21) | ((t[20] == P521_FE_TOPM) & (m == P521_FE_M));
+    x = (t[20] >> 21) | (uint32_t)((int)(t[20] == P521_FE_TOPM) & (int)(m == P521_FE_M));
 
     t[0] += x;
     for (i = 0; i < 20; i++) {
@@ -122,7 +122,7 @@ static int secp256k1_fe_impl_normalizes_to_zero(const secp256k1_fe *r) {
     {
         int ret;
         z0 |= t[20];
-        ret = (z0 == 0) | ((z1 == P521_FE_M) & (t[20] == P521_FE_TOPM));
+        ret = (int)(z0 == 0) | ((int)(z1 == P521_FE_M) & (int)(t[20] == P521_FE_TOPM));
         secp256k1_memclear_explicit(t, sizeof(t));
         return ret;
     }
@@ -192,7 +192,7 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
     int i, overflow;
     p521_fe32_unpack_bytes(r->n, a);
     for (i = 0; i < 20; i++) all &= r->n[i];
-    overflow = ((a[0] >> 1) != 0) | ((all == P521_FE_M) & (r->n[20] == P521_FE_TOPM));
+    overflow = (int)((a[0] >> 1) != 0) | ((int)(all == P521_FE_M) & (int)(r->n[20] == P521_FE_TOPM));
     return !overflow;
 }
 

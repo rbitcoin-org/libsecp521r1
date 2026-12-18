@@ -62,7 +62,7 @@ static int p521_sp_calculate_input_hash_scalar(secp256k1_scalar *input_hash_scal
 
     /* Reject 0 or >= n (probability < 2^-260). */
     secp256k1_scalar_set_b66(input_hash_scalar, input_hash, &overflow);
-    return (!secp256k1_scalar_is_zero(input_hash_scalar)) & (!overflow);
+    return (int)(!secp256k1_scalar_is_zero(input_hash_scalar)) & (int)(!overflow);
 }
 
 /** Compute packed66 ECDH shared secret in constant time. */
@@ -106,7 +106,7 @@ static int p521_sp_create_output_tweak(const secp521r1_context *ctx, secp256k1_s
 
     secp256k1_scalar_set_b66(t_k_scalar, hash_ser, &overflow);
     secp256k1_memclear_explicit(hash_ser, sizeof(hash_ser));
-    return (!secp256k1_scalar_is_zero(t_k_scalar)) & (!overflow);
+    return (int)(!secp256k1_scalar_is_zero(t_k_scalar)) & (int)(!overflow);
 }
 
 static int p521_sp_create_output_pubkey(const secp521r1_context *ctx, secp521r1_pubkey *output_pubkey, const unsigned char *shared_secret66, const secp521r1_pubkey *spend_pubkey, uint32_t k) {

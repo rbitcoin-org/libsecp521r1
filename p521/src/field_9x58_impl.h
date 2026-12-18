@@ -61,7 +61,7 @@ static void secp256k1_fe_impl_normalize(secp256k1_fe *r) {
     VERIFY_CHECK((t8 >> 58) == 0);
 
     /* T >= p = 2^521 - 1 iff (t8 >> 57) != 0 OR (t8 == TOPM && m == M). */
-    x = (t8 >> 57) | ((t8 == P521_FE_TOPM) & (m == P521_FE_M));
+    x = (t8 >> 57) | (uint64_t)((int)(t8 == P521_FE_TOPM) & (int)(m == P521_FE_M));
 
     /* Constant-time final reduction: T - (2^521 - 1) = (T + 1) - 2^521. */
     t0 += x;
@@ -153,7 +153,7 @@ static int secp256k1_fe_impl_normalizes_to_zero(const secp256k1_fe *r) {
     t8 += (t7 >> 58); t7 &= P521_FE_M; z0 |= t7; z1 &= t7;
     z0 |= t8;
 
-    return (z0 == 0) | ((z1 == P521_FE_M) & (t8 == P521_FE_TOPM));
+    return (int)(z0 == 0) | ((int)(z1 == P521_FE_M) & (int)(t8 == P521_FE_TOPM));
 }
 
 static int secp256k1_fe_impl_normalizes_to_zero_var(const secp256k1_fe *r) {
@@ -167,7 +167,7 @@ static int secp256k1_fe_impl_normalizes_to_zero_var(const secp256k1_fe *r) {
     z0 = t0 & P521_FE_M;
     z1 = z0 ^ P521_FE_M;
     /* Fast reject on lowest limb. */
-    if ((z0 != 0) & (z1 != 0)) {
+    if ((int)(z0 != 0) & (int)(z1 != 0)) {
         return 0;
     }
 
@@ -186,7 +186,7 @@ static int secp256k1_fe_impl_normalizes_to_zero_var(const secp256k1_fe *r) {
     z0 |= t8;
     z1 |= t8 ^ P521_FE_TOPM;
 
-    return (z0 == 0) | (z1 == 0);
+    return (int)(z0 == 0) | (int)(z1 == 0);
 }
 
 SECP256K1_INLINE static void secp256k1_fe_impl_set_int(secp256k1_fe *r, int a) {
@@ -266,7 +266,7 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
     p521_bytes_to_words(w, a);
     p521_fe_unpack_words(r->n, w);
     all = r->n[0] & r->n[1] & r->n[2] & r->n[3] & r->n[4] & r->n[5] & r->n[6] & r->n[7];
-    overflow = ((w[8] >> 9) != 0) | ((all == P521_FE_M) & (r->n[8] == P521_FE_TOPM));
+    overflow = (int)((w[8] >> 9) != 0) | ((int)(all == P521_FE_M) & (int)(r->n[8] == P521_FE_TOPM));
     secp256k1_memclear_explicit(w, sizeof(w));
     return !overflow;
 }

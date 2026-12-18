@@ -633,7 +633,7 @@ static int secp521r1_ec_seckey_tweak_add_helper(secp256k1_scalar *sec, const uns
     int overflow = 0;
     int ret = 0;
     secp256k1_scalar_set_b66(&term, tweak66, &overflow);
-    ret = (!overflow) & secp256k1_eckey_privkey_tweak_add(sec, &term);
+    ret = (int)(!overflow) & secp256k1_eckey_privkey_tweak_add(sec, &term);
     secp256k1_scalar_clear(&term);
     return ret;
 }
@@ -689,7 +689,7 @@ int secp521r1_ec_seckey_tweak_mul(const secp521r1_context *ctx, unsigned char *s
 
     secp256k1_scalar_set_b66(&factor, tweak66, &overflow);
     ret = secp256k1_scalar_set_b66_seckey(&sec, seckey66);
-    ret &= (!overflow) & secp256k1_eckey_privkey_tweak_mul(&sec, &factor);
+    ret &= (int)(!overflow) & secp256k1_eckey_privkey_tweak_mul(&sec, &factor);
     secp256k1_scalar_cmov(&sec, &secp256k1_scalar_zero, !ret);
     secp256k1_scalar_get_b66(seckey66, &sec);
     secp256k1_scalar_clear(&sec);
