@@ -9,20 +9,26 @@
 
 #include "../../../include/secp521r1_ellsq.h"
 
-/* Precomputed field constants for NIST P-521 Simplified SWU (RFC 9380 Sec 8.9, Z = -4, a = -3):
- *   c1 = -b / a = b / 3 (mod p)
- *   c2 = b / (Z * a) = b / 12 (mod p)
- *   inv_b = 1 / b (mod p)
- *   inv_Z = -1 / 4 (mod p)
- * Computed directly from p521_const_b at first use or statically? Using exact static
- * byte/fe initialization via fe_inv_var/fe_half avoids any magic-constant transcription risk!
- * Wait: we can derive c1 = b/3, c2 = b/12, inv_Z = -1/4 cleanly using fe_half and fe_inv_var,
- * or define exact constants verified by VERIFY_CHECK in tests! Let's compute b/3, b/12, -1/4
- * cleanly via fe_set_int + fe_inv_var or exact constants. Since P-521 has p = 2^521 - 1:
- *   1/3 mod (2^521 - 1): notice 2^521 - 1 == 1 (mod 3), so 3 * ((2*(2^521 - 1) + 1) / 3) == 1 (mod p)!
- *   Wait: 1/4 mod p is simply two fe_half calls! So -1/4 = -(1/4) takes 2 fe_half + 1 fe_negate!
- *   And 1/3 mod p is a single constant or computed by fe_inv_var(3). Let's verify exact 1/3 constant!
- */
+/* Precomputed constant 1/3 mod (2^521 - 1) for NIST P-521 Simplified SWU
+ * (RFC 9380 Section 8.9, a = -3, Z = -4):
+ *   2^521 - 1 == 1 (mod 3), so 1/3 mod p = (2*p + 1)/3 = (2^522 - 1)/3
+ *   = 0x1555555...555555 (521 bits, all 58-bit limbs equal 0x155555555555555). */
+#if defined(SECP256K1_WIDEMUL_INT64)
+#define P521_ELLSQ_INV3_LIMBS { \
+    0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, \
+    0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, \
+    0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, \
+    0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, 0x1555555UL, 0x0aaaaaaUL, \
+    0x0155555UL \
+}
+#else
+#define P521_ELLSQ_INV3_LIMBS { \
+    0x155555555555555ULL, 0x155555555555555ULL, 0x155555555555555ULL, \
+    0x155555555555555ULL, 0x155555555555555ULL, 0x155555555555555ULL, \
+    0x155555555555555ULL, 0x155555555555555ULL, 0x155555555555555ULL \
+}
+#endif
+static const secp256k1_fe p521_ellsq_const_inv3 = P521_FE_CONST(P521_ELLSQ_INV3_LIMBS);
 
 /* Evaluate g(x) = x^3 - 3*x + b (mod p). */
 static void p521_ellsq_eval_g(secp256k1_fe *gx, const secp256k1_fe *x) {
@@ -42,7 +48,7 @@ static void p521_ellsq_eval_g(secp256k1_fe *gx, const secp256k1_fe *x) {
  * Variable time (public input u). Always outputs a valid non-infinity point on P-521. */
 static void p521_ellsq_sswu_var(secp256k1_ge *out, const secp256k1_fe *u_in) {
     secp256k1_fe u = *u_in;
-    secp256k1_fe tv1, tv2, x1, x2, gx1, gx2, x, y, three, inv3;
+    secp256k1_fe tv1, tv2, x1, x2, gx1, gx2, x, y;
     int is_sq, ok;
 
     secp256k1_fe_normalize_var(&u);
@@ -57,13 +63,9 @@ static void p521_ellsq_sswu_var(secp256k1_ge *out, const secp256k1_fe *u_in) {
     secp256k1_fe_sqr(&tv2, &tv1);
     secp256k1_fe_add(&tv2, &tv1);
 
-    /* inv3 = 1/3 mod p, c1 = -b/a = b/3 */
-    secp256k1_fe_set_int(&three, 3);
-    secp256k1_fe_inv_var(&inv3, &three);
-
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&tv2), 0)) {
         /* x1 = b / (Z * a) = b / 12 = (b / 3) / 4 */
-        secp256k1_fe_mul(&x1, &p521_const_b, &inv3);
+        secp256k1_fe_mul(&x1, &p521_const_b, &p521_ellsq_const_inv3);
         secp256k1_fe_half(&x1);
         secp256k1_fe_half(&x1);
     } else {
@@ -71,7 +73,7 @@ static void p521_ellsq_sswu_var(secp256k1_ge *out, const secp256k1_fe *u_in) {
         secp256k1_fe inv_tv2;
         secp256k1_fe_inv_var(&inv_tv2, &tv2);
         secp256k1_fe_add_int(&inv_tv2, 1);
-        secp256k1_fe_mul(&x1, &p521_const_b, &inv3);
+        secp256k1_fe_mul(&x1, &p521_const_b, &p521_ellsq_const_inv3);
         secp256k1_fe_mul(&x1, &x1, &inv_tv2);
     }
     secp256k1_fe_normalize_weak(&x1);
@@ -419,7 +421,9 @@ int secp521r1_ellsq_xdh(
     ARG_CHECK(ell_a132 != NULL);
     ARG_CHECK(ell_b132 != NULL);
     ARG_CHECK(seckey66 != NULL);
-    ARG_CHECK(hashfp != NULL);
+    if (hashfp == NULL) {
+        hashfp = secp521r1_ellsq_xdh_hash_function_bip324;
+    }
 
     theirs = party ? ell_a132 : ell_b132;
     p521_ellsq_decode_ge_var(&remote, theirs);

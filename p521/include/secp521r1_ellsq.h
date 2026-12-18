@@ -70,7 +70,7 @@ SECP521R1_API extern const secp521r1_ellsq_xdh_hash_function secp521r1_ellsq_xdh
  *
  *  Runs in variable time.
  */
-SECP521R1_API int secp521r1_ellsq_encode(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ellsq_encode(
     const secp521r1_context *ctx,
     unsigned char *ell132,
     const secp521r1_pubkey *pubkey,
@@ -79,7 +79,9 @@ SECP521R1_API int secp521r1_ellsq_encode(
 
 /** Decode a 132-byte ElligatorSquared encoded public key.
  *
- *  Every 132-byte array decodes to a valid non-infinity curve point.
+ *  Every 132-byte array decodes to a valid non-infinity curve point (if the sum
+ *  of the two SSWU map points equals the point at infinity, deterministically
+ *  falls back to the generator G).
  *
  *  Returns: 1 on success, 0 on invalid arguments.
  *  Args:    ctx:       pointer to a context object.
@@ -88,7 +90,7 @@ SECP521R1_API int secp521r1_ellsq_encode(
  *
  *  Runs in variable time.
  */
-SECP521R1_API int secp521r1_ellsq_decode(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ellsq_decode(
     const secp521r1_context *ctx,
     secp521r1_pubkey *pubkey,
     const unsigned char *ell132
@@ -126,7 +128,8 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ellsq_create(
  *           ell_b132:  pointer to the 132-byte encoded public key of party B.
  *           seckey66:  pointer to our 66-byte secret key.
  *           party:     0 if we are party A, non-zero if we are party B.
- *           hashfp:    pointer to a hash function.
+ *           hashfp:    pointer to a hash function (NULL selects
+ *                      secp521r1_ellsq_xdh_hash_function_bip324).
  *           data:      arbitrary data pointer passed through to hashfp.
  */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ellsq_xdh(
@@ -138,7 +141,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ellsq_xdh(
     int party,
     secp521r1_ellsq_xdh_hash_function hashfp,
     void *data
-) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(4) SECP521R1_ARG_NONNULL(5) SECP521R1_ARG_NONNULL(7);
+) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(4) SECP521R1_ARG_NONNULL(5);
 
 #ifdef __cplusplus
 }

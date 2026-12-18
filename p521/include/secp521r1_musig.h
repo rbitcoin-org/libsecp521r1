@@ -3,6 +3,7 @@
 
 #include "secp521r1.h"
 #include "secp521r1_extrakeys.h"
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,39 +42,39 @@ typedef struct {
 } secp521r1_musig_partial_sig;
 
 /* Parse and serialize 132-byte pubnonces (packed66(R1) || packed66(R2)). */
-SECP521R1_API int secp521r1_musig_pubnonce_parse(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_pubnonce_parse(
     const secp521r1_context *ctx,
     secp521r1_musig_pubnonce *nonce,
     const unsigned char *in132
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-SECP521R1_API int secp521r1_musig_pubnonce_serialize(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_pubnonce_serialize(
     const secp521r1_context *ctx,
     unsigned char *out132,
     const secp521r1_musig_pubnonce *nonce
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
 /* Parse and serialize 132-byte aggregate nonces (packed66(U) || packed66(V)). */
-SECP521R1_API int secp521r1_musig_aggnonce_parse(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_aggnonce_parse(
     const secp521r1_context *ctx,
     secp521r1_musig_aggnonce *nonce,
     const unsigned char *in132
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-SECP521R1_API int secp521r1_musig_aggnonce_serialize(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_aggnonce_serialize(
     const secp521r1_context *ctx,
     unsigned char *out132,
     const secp521r1_musig_aggnonce *nonce
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
 /* Parse and serialize 66-byte partial signatures (BE66(s_i)). */
-SECP521R1_API int secp521r1_musig_partial_sig_parse(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sig_parse(
     const secp521r1_context *ctx,
     secp521r1_musig_partial_sig *sig,
     const unsigned char *in66
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-SECP521R1_API int secp521r1_musig_partial_sig_serialize(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sig_serialize(
     const secp521r1_context *ctx,
     unsigned char *out66,
     const secp521r1_musig_partial_sig *sig
@@ -81,7 +82,7 @@ SECP521R1_API int secp521r1_musig_partial_sig_serialize(
 
 /* Aggregate >= 2 distinct public keys into an aggregate public key Q and keyagg_cache.
  * Rejects duplicate public keys per libp521/v4. */
-SECP521R1_API int secp521r1_musig_pubkey_agg(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_pubkey_agg(
     const secp521r1_context *ctx,
     secp521r1_pubkey *agg_pk,
     secp521r1_musig_keyagg_cache *keyagg_cache,
@@ -109,12 +110,14 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_pubkey_ec_tweak_a
  * - Bound (known roster + msg):       keyagg_cache != NULL && msg != NULL -> musig/nonce{1,2}
  * - Preprocessed (known roster only): keyagg_cache != NULL && msg == NULL -> musig/pre/nonce{1,2}
  * - Early-reserved (before roster):   keyagg_cache == NULL && msg == NULL -> musig/early/nonce{1,2}
- * Note: session_secrand32 MUST be fresh uniform randomness (32 bytes) and NEVER reused. */
-SECP521R1_API int secp521r1_musig_nonce_gen(
+ *
+ * session_secrand32 MUST be fresh uniform randomness (32 bytes, all-zero rejected).
+ * On success, session_secrand32 is unconditionally zeroed to prevent accidental reuse. */
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_nonce_gen(
     const secp521r1_context *ctx,
     secp521r1_musig_secnonce *secnonce,
     secp521r1_musig_pubnonce *pubnonce,
-    const unsigned char *session_secrand32,
+    unsigned char *session_secrand32,
     const unsigned char *seckey66,
     const secp521r1_pubkey *pubkey,
     const unsigned char *msg,
@@ -122,8 +125,24 @@ SECP521R1_API int secp521r1_musig_nonce_gen(
     const secp521r1_musig_keyagg_cache *keyagg_cache
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(4) SECP521R1_ARG_NONNULL(5) SECP521R1_ARG_NONNULL(6);
 
+/* Deterministic counter-based MuSig2 nonce generation (for hardware wallets / RNG-free signers).
+ * Derives a unique 32-byte session secret from (nonrepeating_cnt, keypair, extra_input32) via
+ * libp521/v4 SHAKE256 ("musig/counter/rand") and invokes secp521r1_musig_nonce_gen.
+ * CRITICAL: nonrepeating_cnt MUST NEVER repeat for the same keypair! */
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_nonce_gen_counter(
+    const secp521r1_context *ctx,
+    secp521r1_musig_secnonce *secnonce,
+    secp521r1_musig_pubnonce *pubnonce,
+    uint64_t nonrepeating_cnt,
+    const secp521r1_keypair *keypair,
+    const unsigned char *msg,
+    size_t msglen,
+    const secp521r1_musig_keyagg_cache *keyagg_cache,
+    const unsigned char *extra_input32
+) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(5);
+
 /* Aggregate participant pubnonces into aggnonce (U = sum R_{i,1}, V = sum R_{i,2}). */
-SECP521R1_API int secp521r1_musig_nonce_agg(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_nonce_agg(
     const secp521r1_context *ctx,
     secp521r1_musig_aggnonce *aggnonce,
     const secp521r1_musig_pubnonce *const *pubnonces,
@@ -143,7 +162,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_nonce_process(
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(6);
 
 /* Create a partial signature. ALWAYS zeroes secnonce to prevent catastrophic nonce reuse! */
-SECP521R1_API int secp521r1_musig_partial_sign(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sign(
     const secp521r1_context *ctx,
     secp521r1_musig_partial_sig *partial_sig,
     secp521r1_musig_secnonce *secnonce,

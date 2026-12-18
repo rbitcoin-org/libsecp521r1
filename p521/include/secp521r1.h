@@ -17,17 +17,24 @@ extern "C" {
 # endif
 #endif
 
-#ifndef SECP521R1_API
-# if defined(_WIN32)
-#  ifdef SECP521R1_BUILD
+#if !defined(SECP521R1_API) && defined(SECP521R1_NO_API_VISIBILITY_ATTRIBUTES)
+# define SECP521R1_API
+#endif
+#if !defined(SECP521R1_API)
+# if defined(SECP521R1_BUILD)
+#  if defined(_WIN32) && (defined(SECP521R1_DLL_EXPORT) || defined(DLL_EXPORT))
 #   define SECP521R1_API __declspec(dllexport)
+#  elif !defined(_WIN32) && defined(__GNUC__) && (__GNUC__ >= 4)
+#   define SECP521R1_API __attribute__ ((visibility ("default")))
 #  else
 #   define SECP521R1_API
 #  endif
-# elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(SECP521R1_BUILD)
-#  define SECP521R1_API __attribute__ ((visibility ("default")))
 # else
-#  define SECP521R1_API
+#  if defined(_WIN32) && !defined(SECP521R1_STATIC)
+#   define SECP521R1_API __declspec(dllimport)
+#  else
+#   define SECP521R1_API
+#  endif
 # endif
 #endif
 
@@ -176,13 +183,13 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ec_pubkey_sort(
     size_t n_pubkeys
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2);
 
-SECP521R1_API int secp521r1_ecdsa_signature_parse_compact(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdsa_signature_parse_compact(
     const secp521r1_context *ctx,
     secp521r1_ecdsa_signature *sig,
     const unsigned char *input132
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-SECP521R1_API int secp521r1_ecdsa_signature_parse_der(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdsa_signature_parse_der(
     const secp521r1_context *ctx,
     secp521r1_ecdsa_signature *sig,
     const unsigned char *input,
@@ -218,7 +225,7 @@ SECP521R1_API int secp521r1_ecdsa_signature_normalize(
 SECP521R1_API extern const secp521r1_nonce_function secp521r1_nonce_function_rfc6979;
 SECP521R1_API extern const secp521r1_nonce_function secp521r1_nonce_function_default;
 
-SECP521R1_API int secp521r1_ecdsa_sign(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdsa_sign(
     const secp521r1_context *ctx,
     secp521r1_ecdsa_signature *sig,
     const unsigned char *msghash64,
@@ -285,7 +292,8 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ec_pubkey_combine(
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
 /* Compute Roasbeef libp521/v4 length-framed SHAKE256:
- *   D(outlen, tag, msg) = SHAKE256(F("libp521/v4") || F("SHAKE256") || F(tag) || U64_BE(outlen) || F(msg)). */
+ *   D(outlen, tag, msg) = SHAKE256(F("libp521/v4") || F("SHAKE256") || F(tag) || U64_BE(outlen) || F(msg)).
+ * out may be NULL when outlen == 0; tag may be NULL when taglen == 0; msg may be NULL when msglen == 0. */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_tagged_shake256(
     const secp521r1_context *ctx,
     unsigned char *out,
@@ -294,7 +302,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_tagged_shake256(
     size_t taglen,
     const unsigned char *msg,
     size_t msglen
-) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(4);
+) SECP521R1_ARG_NONNULL(1);
 
 /* Compute FIPS 180-4 SHA-512 digest (64 bytes). */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_sha512(

@@ -173,11 +173,11 @@ static void secp256k1_ecmult(secp256k1_gej *r, const secp256k1_gej *a, const sec
     int wg = WINDOW_G;
 
 #ifdef EXHAUSTIVE_TEST_ORDER
-#  if EXHAUSTIVE_TEST_ORDER == 199
-    wg = 6;
-#  elif EXHAUSTIVE_TEST_ORDER == 13
+#  if EXHAUSTIVE_TEST_ORDER == 61
+    wg = 5;
+#  elif EXHAUSTIVE_TEST_ORDER == 17
     wg = 4;
-#  elif EXHAUSTIVE_TEST_ORDER == 7
+#  else
     wg = 3;
 #  endif
 #endif

@@ -324,42 +324,61 @@ int secp521r1_adaptor_adapt(const secp521r1_context *ctx, unsigned char *sig132,
 
 int secp521r1_adaptor_extract(const secp521r1_context *ctx, unsigned char *adaptor_secret66, const unsigned char *sig132, const unsigned char *presig132, const secp521r1_pubkey *adaptor_point) {
     secp256k1_scalar s, z, t;
+    secp256k1_ge T;
     int ov1 = 0, ov2 = 0;
-    int ok;
+    int ok, r_eq;
+    unsigned char diff = 0;
+    size_t i;
 
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(adaptor_secret66 != NULL);
     memset(adaptor_secret66, 0, 66);
     ARG_CHECK(sig132 != NULL);
     ARG_CHECK(presig132 != NULL);
+    if (adaptor_point != NULL) {
+        ARG_CHECK(secp256k1_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
+        if (!secp521r1_pubkey_load(ctx, &T, adaptor_point)) {
+            return 0;
+        }
+    }
 
-    /* Nonce commitments R must match. */
-    if (memcmp(sig132, presig132, 66) != 0) {
+    /* Nonce commitments R must match (constant time compare + declassify boolean). */
+    for (i = 0; i < 66; i++) {
+        diff |= (unsigned char)(sig132[i] ^ presig132[i]);
+    }
+    r_eq = (diff == 0);
+    secp521r1_declassify(ctx, &r_eq, sizeof(r_eq));
+    if (!r_eq) {
         return 0;
     }
     secp256k1_scalar_set_b66(&s, sig132 + 66, &ov1);
     secp256k1_scalar_set_b66(&z, presig132 + 66, &ov2);
-    if (ov1 || ov2) {
-        return 0;
-    }
     secp256k1_scalar_negate(&z, &z);
     secp256k1_scalar_add(&t, &s, &z);
-    ok = !secp256k1_scalar_is_zero(&t);
+    ok = (!ov1) & (!ov2) & (!secp256k1_scalar_is_zero(&t));
 
-    if (ok && adaptor_point != NULL) {
-        secp256k1_ge T, check_T;
+    if (adaptor_point != NULL) {
+        secp256k1_ge check_T;
         secp256k1_gej check_Tj;
-        if (!secp521r1_pubkey_load(ctx, &T, adaptor_point)) {
-            ok = 0;
-        } else {
-            secp256k1_ecmult(&check_Tj, NULL, NULL, &t);
-            secp256k1_ge_set_gej_var(&check_T, &check_Tj);
-            ok = secp256k1_ge_eq_var(&check_T, &T);
-        }
+        secp256k1_scalar t_eff = t;
+        /* Constant-time multiplication of secret t (never leaks t via timing/cache!). */
+        secp256k1_scalar_cmov(&t_eff, &secp256k1_scalar_one, !ok);
+        secp256k1_ecmult_gen(&ctx->ecmult_gen_ctx, &check_Tj, &t_eff);
+        secp256k1_ge_set_gej(&check_T, &check_Tj);
+        secp256k1_fe_normalize(&check_T.x);
+        secp256k1_fe_normalize(&check_T.y);
+        secp256k1_fe_normalize(&T.x);
+        secp256k1_fe_normalize(&T.y);
+        ok &= secp256k1_fe_equal(&check_T.x, &T.x) & secp256k1_fe_equal(&check_T.y, &T.y);
+        secp256k1_scalar_clear(&t_eff);
+        secp256k1_gej_clear(&check_Tj);
+        secp256k1_ge_clear(&check_T);
+        secp256k1_ge_clear(&T);
     }
-    if (ok) {
-        secp256k1_scalar_get_b66(adaptor_secret66, &t);
-    }
+
+    secp256k1_scalar_get_b66(adaptor_secret66, &t);
+    secp256k1_memczero(adaptor_secret66, 66, !ok);
+    secp521r1_declassify(ctx, &ok, sizeof(ok));
 
     secp256k1_scalar_clear(&s);
     secp256k1_scalar_clear(&z);

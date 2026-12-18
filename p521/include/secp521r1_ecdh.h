@@ -26,6 +26,7 @@ SECP521R1_API extern const secp521r1_ecdh_hash_function secp521r1_ecdh_hash_func
 SECP521R1_API extern const secp521r1_ecdh_hash_function secp521r1_ecdh_hash_function_default;
 
 /* Compute an EC Diffie-Hellman secret in constant time.
+ * If hashfp is NULL, secp521r1_ecdh_hash_function_default (32-byte SHAKE256) is used.
  * Returns 1 on success, 0 if seckey66 is invalid or hashfp returns 0. */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdh(
     const secp521r1_context *ctx,

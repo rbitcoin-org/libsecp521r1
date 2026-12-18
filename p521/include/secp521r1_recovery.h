@@ -12,7 +12,7 @@ typedef struct {
     unsigned char data[133];
 } secp521r1_ecdsa_recoverable_signature;
 
-SECP521R1_API int secp521r1_ecdsa_recoverable_signature_parse_compact(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdsa_recoverable_signature_parse_compact(
     const secp521r1_context *ctx,
     secp521r1_ecdsa_recoverable_signature *sig,
     const unsigned char *input132,
@@ -32,7 +32,7 @@ SECP521R1_API int secp521r1_ecdsa_recoverable_signature_serialize_compact(
     const secp521r1_ecdsa_recoverable_signature *sig
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(4);
 
-SECP521R1_API int secp521r1_ecdsa_sign_recoverable(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_ecdsa_sign_recoverable(
     const secp521r1_context *ctx,
     secp521r1_ecdsa_recoverable_signature *sig,
     const unsigned char *msghash64,

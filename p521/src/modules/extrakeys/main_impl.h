@@ -17,16 +17,21 @@ static int secp521r1_keypair_load(const secp521r1_context *ctx, secp256k1_scalar
     /* Public key half of a keypair is public; declassify before variable-time validation. */
     secp521r1_declassify(ctx, &pub, sizeof(pub));
     ret = secp521r1_pubkey_load(ctx, pk, &pub);
+    if (!ret) {
+        if (sk != NULL) {
+            secp256k1_scalar_clear(sk);
+        }
+        return 0;
+    }
     if (sk != NULL) {
         int sk_ok = secp256k1_scalar_set_b66_seckey(sk, keypair->data);
-        ret &= sk_ok;
-        secp521r1_declassify(ctx, &ret, sizeof(ret));
-        if (!ret) {
+        secp521r1_declassify(ctx, &sk_ok, sizeof(sk_ok));
+        if (!sk_ok) {
             secp256k1_scalar_clear(sk);
             ARG_CHECK(0);
         }
     }
-    return ret;
+    return 1;
 }
 
 int secp521r1_keypair_create(const secp521r1_context *ctx, secp521r1_keypair *keypair, const unsigned char *seckey66) {

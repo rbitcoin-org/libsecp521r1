@@ -15,7 +15,7 @@ extern "C" {
 
 /* Create a 132-byte libp521/v4 Schnorr signature.
  * aux_rand32 may be NULL (treated as 32 zero bytes, matching libp521/v4 deterministic mode). */
-SECP521R1_API int secp521r1_schnorrsig_sign(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_sign(
     const secp521r1_context *ctx,
     unsigned char *sig132,
     const unsigned char *msg,
@@ -34,7 +34,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify(
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(5);
 
 /* Create a 132-byte libp521/v4 Schnorr adaptor pre-signature encrypted under adaptor_point T. */
-SECP521R1_API int secp521r1_adaptor_presign(
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_adaptor_presign(
     const secp521r1_context *ctx,
     unsigned char *presig132,
     const unsigned char *msg,

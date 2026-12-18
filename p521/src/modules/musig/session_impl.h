@@ -263,7 +263,7 @@ int secp521r1_musig_partial_sig_serialize(const secp521r1_context *ctx, unsigned
     return 1;
 }
 
-int secp521r1_musig_nonce_gen(const secp521r1_context *ctx, secp521r1_musig_secnonce *secnonce, secp521r1_musig_pubnonce *pubnonce, const unsigned char *session_secrand32, const unsigned char *seckey66, const secp521r1_pubkey *pubkey, const unsigned char *msg, size_t msglen, const secp521r1_musig_keyagg_cache *keyagg_cache) {
+int secp521r1_musig_nonce_gen(const secp521r1_context *ctx, secp521r1_musig_secnonce *secnonce, secp521r1_musig_pubnonce *pubnonce, unsigned char *session_secrand32, const unsigned char *seckey66, const secp521r1_pubkey *pubkey, const unsigned char *msg, size_t msglen, const secp521r1_musig_keyagg_cache *keyagg_cache) {
     secp256k1_ge pk;
     secp256k1_scalar k[2], sk;
     secp256k1_gej rj[2];
@@ -348,6 +348,9 @@ int secp521r1_musig_nonce_gen(const secp521r1_context *ctx, secp521r1_musig_secn
         }
         p521_musig_secnonce_save(secnonce, k, &pk);
         p521_musig_pubnonce_save(pubnonce, r);
+        /* Zero session_secrand32 on success so accidental buffer reuse fails closed! */
+        secp256k1_memclear_explicit(session_secrand32, 32);
+        SECP256K1_CHECKMEM_DEFINE(session_secrand32, 32);
     }
 
     secp256k1_scalar_clear(&sk);
@@ -361,6 +364,48 @@ int secp521r1_musig_nonce_gen(const secp521r1_context *ctx, secp521r1_musig_secn
     secp256k1_memclear_explicit(pk_enc, sizeof(pk_enc));
     secp256k1_memclear_explicit(q_enc, sizeof(q_enc));
     return ok;
+}
+
+int secp521r1_musig_nonce_gen_counter(const secp521r1_context *ctx, secp521r1_musig_secnonce *secnonce, secp521r1_musig_pubnonce *pubnonce, uint64_t nonrepeating_cnt, const secp521r1_keypair *keypair, const unsigned char *msg, size_t msglen, const secp521r1_musig_keyagg_cache *keyagg_cache, const unsigned char *extra_input32) {
+    secp256k1_scalar sk;
+    secp256k1_ge pk;
+    secp521r1_pubkey pub;
+    unsigned char sk_bytes[66], cnt_be[8], rand32[32];
+    p521_shake256 st;
+    int ret = 0;
+
+    VERIFY_CHECK(ctx != NULL);
+    ARG_CHECK(secp256k1_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
+    ARG_CHECK(secnonce != NULL);
+    memset(secnonce, 0, sizeof(*secnonce));
+    ARG_CHECK(pubnonce != NULL);
+    memset(pubnonce, 0, sizeof(*pubnonce));
+    ARG_CHECK(keypair != NULL);
+    ARG_CHECK(!(msg != NULL && keyagg_cache == NULL));
+
+    if (!secp521r1_keypair_load(ctx, &sk, &pk, keypair)) {
+        secp256k1_scalar_clear(&sk);
+        return 0;
+    }
+    secp256k1_scalar_get_b66(sk_bytes, &sk);
+    secp521r1_pubkey_save(&pub, &pk);
+    secp256k1_write_be64(cnt_be, (uint64_t)nonrepeating_cnt);
+
+    p521_shake256_v4_init(&st, "musig/counter/rand", 18, 32);
+    p521_shake256_v4_write_frame(&st, cnt_be, 8);
+    p521_shake256_v4_write_frame(&st, sk_bytes, 66);
+    if (extra_input32 != NULL) {
+        p521_shake256_v4_write_frame(&st, extra_input32, 32);
+    }
+    p521_shake256_v4_finish(&st, rand32, 32);
+
+    ret = secp521r1_musig_nonce_gen(ctx, secnonce, pubnonce, rand32, sk_bytes, &pub, msg, msglen, keyagg_cache);
+
+    secp256k1_scalar_clear(&sk);
+    secp256k1_ge_clear(&pk);
+    secp256k1_memclear_explicit(sk_bytes, sizeof(sk_bytes));
+    secp256k1_memclear_explicit(rand32, sizeof(rand32));
+    return ret;
 }
 
 int secp521r1_musig_nonce_agg(const secp521r1_context *ctx, secp521r1_musig_aggnonce *aggnonce, const secp521r1_musig_pubnonce *const *pubnonces, size_t n_pubnonces) {
@@ -468,9 +513,12 @@ int secp521r1_musig_partial_sign(const secp521r1_context *ctx, secp521r1_musig_p
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(secnonce != NULL);
     /* Copy and IMMEDIATELY scrub caller's secnonce before any other checks so it
-     * can NEVER be reused even if another argument fails validation! */
+     * can NEVER be reused even if another argument fails validation!
+     * Define the zeroed struct so MSan under -DVERIFY permits inspecting the
+     * invalidated secnonce if the caller checks or accidentally reuses it. */
     secnonce_copy = *secnonce;
     secp256k1_memclear_explicit(secnonce, sizeof(*secnonce));
+    SECP256K1_CHECKMEM_DEFINE(secnonce, sizeof(*secnonce));
 
     if (partial_sig != NULL) {
         memset(partial_sig, 0, sizeof(*partial_sig));
