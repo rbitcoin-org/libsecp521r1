@@ -710,11 +710,11 @@ static void test_recovery_and_callbacks(secp521r1_context *ctx) {
         secp521r1_pubkey zero_pk;
         unsigned char out66[66];
         size_t outlen = 66;
-        const unsigned char *volatile null_in = NULL;
+        int (*volatile parse_fn)(const secp521r1_context *, secp521r1_pubkey *, const unsigned char *, size_t) = secp521r1_ec_pubkey_parse;
         memset(&zero_pk, 0, sizeof(zero_pk));
         CHECK(secp521r1_ec_pubkey_serialize(ctx, out66, &outlen, &zero_pk, SECP521R1_EC_PACKED) == 0);
         CHECK(illegal_cnt == 1);
-        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_t, null_in, 66) == 0);
+        CHECK(parse_fn(ctx, &pk_t, NULL, 66) == 0);
         CHECK(illegal_cnt == 2);
         CHECK(secp521r1_ecdsa_recoverable_signature_parse_compact(ctx, &rsig2, compact, 4) == 0);
         CHECK(illegal_cnt == 3);

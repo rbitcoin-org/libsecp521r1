@@ -25,17 +25,57 @@ static const uint64_t p521_sc_n[9] = P521_SC_N;
 static const uint64_t p521_sc_nc[5] = P521_SC_NC; /* 2^521 - n */
 static const uint64_t p521_sc_half_n[9] = P521_SC_HALF_N;
 
+/* Constant-time 64-bit add with carry-in (0 or 1): *sum = a + b + cin, *cout in {0, 1}.
+ * Uses 32-bit halves when native 128-bit integers are unavailable so 32-bit compilers
+ * (e.g. i686-gcc) never lower 64-bit '<' carry tests into secret-dependent branches. */
+static SECP256K1_INLINE void p521_u64_addc(uint64_t *sum, uint64_t *cout, uint64_t a, uint64_t b, uint64_t cin) {
+#if defined(SECP256K1_WIDEMUL_INT128) && defined(SECP256K1_INT128_NATIVE)
+    secp256k1_uint128 t = (secp256k1_uint128)a + b + cin;
+    *sum = (uint64_t)t;
+    *cout = (uint64_t)(t >> 64);
+#else
+    uint64_t lo = (a & 0xffffffffULL) + (b & 0xffffffffULL) + cin;
+    uint64_t hi = (a >> 32) + (b >> 32) + (lo >> 32);
+    *sum = (lo & 0xffffffffULL) | (hi << 32);
+    *cout = hi >> 32;
+#endif
+}
+
+/* Constant-time 64-bit 3-way add: *sum = a + b + c (arbitrary c), *cout in {0, 1, 2}. */
+static SECP256K1_INLINE void p521_u64_add3(uint64_t *sum, uint64_t *cout, uint64_t a, uint64_t b, uint64_t c) {
+#if defined(SECP256K1_WIDEMUL_INT128) && defined(SECP256K1_INT128_NATIVE)
+    secp256k1_uint128 t = (secp256k1_uint128)a + b + c;
+    *sum = (uint64_t)t;
+    *cout = (uint64_t)(t >> 64);
+#else
+    uint64_t lo = (a & 0xffffffffULL) + (b & 0xffffffffULL) + (c & 0xffffffffULL);
+    uint64_t hi = (a >> 32) + (b >> 32) + (c >> 32) + (lo >> 32);
+    *sum = (lo & 0xffffffffULL) | (hi << 32);
+    *cout = hi >> 32;
+#endif
+}
+
+/* Constant-time 64-bit subtract with borrow-in (0 or 1): *diff = a - b - bin, *bout in {0, 1}. */
+static SECP256K1_INLINE void p521_u64_subb(uint64_t *diff, uint64_t *bout, uint64_t a, uint64_t b, uint64_t bin) {
+#if defined(SECP256K1_WIDEMUL_INT128) && defined(SECP256K1_INT128_NATIVE)
+    secp256k1_uint128 t = (secp256k1_uint128)a - b - bin;
+    *diff = (uint64_t)t;
+    *bout = (uint64_t)(t >> 127);
+#else
+    uint64_t lo = (a & 0xffffffffULL) - (b & 0xffffffffULL) - bin;
+    uint64_t hi = (a >> 32) - (b >> 32) - (lo >> 63);
+    *diff = (lo & 0xffffffffULL) | (hi << 32);
+    *bout = hi >> 63;
+#endif
+}
+
 /* Constant-time check: returns 1 iff a >= n (9 x 64-bit words). */
 static int p521_sc_gte_n(const uint64_t *a) {
     uint64_t borrow = 0;
     int i;
     for (i = 0; i < 9; i++) {
-        uint64_t ai = a[i];
-        uint64_t ni = p521_sc_n[i];
-        uint64_t sub1 = ai - ni;
-        uint64_t b1 = (ai < ni);
-        uint64_t b2 = (sub1 < borrow);
-        borrow = b1 | b2;
+        uint64_t dummy;
+        p521_u64_subb(&dummy, &borrow, a[i], p521_sc_n[i], borrow);
     }
     return (int)(1 - borrow);
 }
@@ -54,12 +94,8 @@ static void p521_sc_csub_n(uint64_t *r, const uint64_t *a, int cond) {
     VERIFY_CHECK(cond == 0 || cond == 1);
     for (i = 0; i < 9; i++) {
         uint64_t ai = a[i];
-        uint64_t ni = p521_sc_n[i];
-        uint64_t sub1 = ai - ni;
-        uint64_t b1 = (ai < ni);
-        uint64_t diff = sub1 - borrow;
-        uint64_t b2 = (sub1 < borrow);
-        borrow = b1 | b2;
+        uint64_t diff;
+        p521_u64_subb(&diff, &borrow, ai, p521_sc_n[i], borrow);
         r[i] = (ai & ~mask) | (diff & mask);
     }
 }
@@ -76,12 +112,12 @@ static SECP256K1_INLINE void p521_mul64(uint64_t *hi, uint64_t *lo, uint64_t a, 
     *lo = secp256k1_u128_to_u64(&p);
     *hi = secp256k1_u128_hi_u64(&p);
 #else
-    uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
-    uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
-    uint64_t p00 = a0 * b0;
-    uint64_t p01 = a0 * b1;
-    uint64_t p10 = a1 * b0;
-    uint64_t p11 = a1 * b1;
+    uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32);
+    uint32_t b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+    uint64_t p00 = (uint64_t)a0 * b0;
+    uint64_t p01 = (uint64_t)a0 * b1;
+    uint64_t p10 = (uint64_t)a1 * b0;
+    uint64_t p11 = (uint64_t)a1 * b1;
     uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
     *lo = (p00 & 0xffffffffULL) | (mid << 32);
     *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
@@ -95,19 +131,17 @@ static void p521_mul_acc(uint64_t *acc, int acc_len, const uint64_t *a, int an, 
     for (i = 0; i < an; i++) {
         uint64_t carry = 0;
         for (j = 0; j < bn; j++) {
-            uint64_t hi, lo, s1, s2;
+            uint64_t hi, lo, sum, cout;
             p521_mul64(&hi, &lo, a[i], b[j]);
-            s1 = acc[i + j] + lo;
-            hi += (s1 < lo);
-            s2 = s1 + carry;
-            hi += (s2 < carry);
-            acc[i + j] = s2;
-            carry = hi;
+            p521_u64_add3(&sum, &cout, acc[i + j], lo, carry);
+            acc[i + j] = sum;
+            carry = hi + cout;
         }
         for (j = i + bn; j < acc_len; j++) {
-            uint64_t s = acc[j] + carry;
-            carry = (s < carry);
-            acc[j] = s;
+            uint64_t sum, cout;
+            p521_u64_add3(&sum, &cout, acc[j], carry, 0);
+            acc[j] = sum;
+            carry = cout;
         }
         VERIFY_CHECK(carry == 0);
     }
@@ -152,19 +186,17 @@ static void secp256k1_scalar_set_b66_wide(secp256k1_scalar *r, const unsigned ch
     /* Fold hi * 2^521 == hi * NC (mod n). Since hi < 128 and NC < 2^259,
      * w + hi * NC < 2^521 + 2^266 < 2*n. */
     for (i = 0; i < 5; i++) {
-        uint64_t p_hi, p_lo, s1, s2;
+        uint64_t p_hi, p_lo, sum, cout;
         p521_mul64(&p_hi, &p_lo, hi, p521_sc_nc[i]);
-        s1 = w[i] + p_lo;
-        p_hi += (s1 < p_lo);
-        s2 = s1 + carry;
-        p_hi += (s2 < carry);
-        w[i] = s2;
-        carry = p_hi;
+        p521_u64_add3(&sum, &cout, w[i], p_lo, carry);
+        w[i] = sum;
+        carry = p_hi + cout;
     }
     for (i = 5; i < 9; i++) {
-        uint64_t s = w[i] + carry;
-        carry = (s < carry);
-        w[i] = s;
+        uint64_t sum, cout;
+        p521_u64_add3(&sum, &cout, w[i], carry, 0);
+        w[i] = sum;
+        carry = cout;
     }
     VERIFY_CHECK(carry == 0);
     ge = p521_sc_gte_n(w);
@@ -223,12 +255,7 @@ static int secp256k1_scalar_add(secp256k1_scalar *r, const secp256k1_scalar *a, 
     SECP256K1_SCALAR_VERIFY(a);
     SECP256K1_SCALAR_VERIFY(b);
     for (i = 0; i < 9; i++) {
-        uint64_t s1 = a->d[i] + b->d[i];
-        uint64_t c1 = (s1 < a->d[i]);
-        uint64_t s2 = s1 + carry;
-        uint64_t c2 = (s2 < carry);
-        t[i] = s2;
-        carry = c1 | c2;
+        p521_u64_addc(&t[i], &carry, a->d[i], b->d[i], carry);
     }
     VERIFY_CHECK(carry == 0);
     overflow = p521_sc_gte_n(t);
@@ -248,12 +275,8 @@ static void secp256k1_scalar_cadd_bit(secp256k1_scalar *r, unsigned int bit, int
     VERIFY_CHECK(flag == 0 || flag == 1);
     addend = ((uint64_t)flag) << (bit & 63U);
     for (i = (int)w; i < 9; i++) {
-        uint64_t s1 = r->d[i] + (i == (int)w ? addend : 0);
-        uint64_t c1 = (s1 < r->d[i]);
-        uint64_t s2 = s1 + carry;
-        uint64_t c2 = (s2 < carry);
-        r->d[i] = s2;
-        carry = c1 | c2;
+        uint64_t add_i = (i == (int)w) ? addend : 0;
+        p521_u64_addc(&r->d[i], &carry, r->d[i], add_i, carry);
     }
     VERIFY_CHECK(carry == 0);
     overflow = p521_sc_gte_n(r->d);
@@ -488,12 +511,8 @@ static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
     SECP256K1_SCALAR_VERIFY(a);
     /* Compute HALF_N - a: borrow == 1 iff a > HALF_N. */
     for (i = 0; i < 9; i++) {
-        uint64_t hi = p521_sc_half_n[i];
-        uint64_t ai = a->d[i];
-        uint64_t s1 = hi - ai;
-        uint64_t b1 = (hi < ai);
-        uint64_t b2 = (s1 < borrow);
-        borrow = b1 | b2;
+        uint64_t dummy;
+        p521_u64_subb(&dummy, &borrow, p521_sc_half_n[i], a->d[i], borrow);
     }
     return (int)borrow;
 }
@@ -505,13 +524,8 @@ static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar 
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < 9; i++) {
-        uint64_t ni = p521_sc_n[i];
-        uint64_t ai = a->d[i];
-        uint64_t s1 = ni - ai;
-        uint64_t b1 = (ni < ai);
-        uint64_t diff = s1 - borrow;
-        uint64_t b2 = (s1 < borrow);
-        borrow = b1 | b2;
+        uint64_t diff;
+        p521_u64_subb(&diff, &borrow, p521_sc_n[i], a->d[i], borrow);
         r->d[i] = diff & mask;
     }
     SECP256K1_SCALAR_VERIFY(r);
@@ -556,12 +570,7 @@ static void secp256k1_scalar_half(secp256k1_scalar *r, const secp256k1_scalar *a
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < 9; i++) {
         uint64_t add = p521_sc_n[i] & mask;
-        uint64_t s1 = a->d[i] + add;
-        uint64_t c1 = (s1 < a->d[i]);
-        uint64_t s2 = s1 + carry;
-        uint64_t c2 = (s2 < carry);
-        t[i] = s2;
-        carry = c1 | c2;
+        p521_u64_addc(&t[i], &carry, a->d[i], add, carry);
     }
     VERIFY_CHECK(carry == 0);
     VERIFY_CHECK((t[0] & 1ULL) == 0);
