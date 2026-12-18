@@ -30,9 +30,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
-      - name: Run full p521 CI (64-bit, 32-bit, int128_struct, exhaustive 7/17/61, ASan/UBSan fuzz, Valgrind ctime, C++17)
-        run: CC=${{ matrix.compiler }} bash p521/ci/ci.sh
-      - name: Verify byte-for-byte generator & table reproducibility
+      - name: Run full p521 CI (int128, int64, int128_struct, Valgrind ctime, symbol checks)
+        run: |
+          CC=${{ matrix.compiler }} SYMBOL_CHECK=yes WITH_VALGRIND=yes CTIMETESTS=yes bash p521/ci/ci.sh
+          CC=${{ matrix.compiler }} WIDEMUL=int64 SYMBOL_CHECK=yes bash p521/ci/ci.sh
+          CC=${{ matrix.compiler }} WIDEMUL=int128_struct SYMBOL_CHECK=yes bash p521/ci/ci.sh
+      - name: Run EXHAUSTIVE_TEST_ORDER (7/17/61 x 2 backends) & ASan/UBSan/libFuzzer
+        run: CC=${{ matrix.compiler }} bash p521/ci/check_fuzz_exhaustive.sh
+      - name: Verify byte-for-byte generator, table reproducibility & 3x Valgrind ctime
         if: matrix.compiler == 'gcc'
         run: bash p521/ci/check_repro.sh
       - name: Run apples-to-apples verification & field benchmarks vs secp256k1
@@ -42,8 +47,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
-      - name: Run full p521 CI on ARM64
-        run: CC=gcc bash p521/ci/ci.sh
+      - name: Run full p521 CI on ARM64 (int128 + int64)
+        run: |
+          CC=gcc SYMBOL_CHECK=yes bash p521/ci/ci.sh
+          CC=gcc WIDEMUL=int64 SYMBOL_CHECK=yes bash p521/ci/ci.sh
       - name: Run ARM64 benchmarks vs secp256k1
         run: CC=gcc CFLAGS="-O3" bash p521/bench.sh
 
@@ -51,8 +58,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Run full p521 CI on macOS Apple Silicon
-        run: CC=clang bash p521/ci/ci.sh
+      - name: Run full p521 CI on macOS Apple Silicon (int128 + int64)
+        run: |
+          CC=clang SYMBOL_CHECK=yes bash p521/ci/ci.sh
+          CC=clang WIDEMUL=int64 SYMBOL_CHECK=yes bash p521/ci/ci.sh
       - name: Run macOS benchmarks vs secp256k1
         run: CC=clang CFLAGS="-O3" bash p521/bench.sh
 
@@ -60,8 +69,6 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Setup MSVC Developer Prompt
-        uses: ilammy/msvc-dev-cmd@v1
-      - name: Run Windows MSVC CI (int128_struct & field_21x25)
+      - name: Run Windows MSVC CI (x64 int128_struct & field_21x25)
         shell: cmd
-        run: p521\ci\ci_win.bat
+        run: p521\ci\ci_win.bat x64 cl

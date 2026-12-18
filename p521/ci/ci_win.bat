@@ -1,32 +1,85 @@
 @echo off
-REM Windows MSVC CI script for libsecp521r1 (x64 & x86 portable int128_struct / int64)
 setlocal enabledelayedexpansion
+REM Windows CI driver for libsecp521r1 (MSVC cl.exe and clang-cl, x64 and x86).
+REM Usage: p521\ci\ci_win.bat [<x64|x86> <cl|clang-cl> [extra_cflags...]]
 
-cd /d "%~dp0\.."
-if not exist build mkdir build
+set "P521_DIR=%~dp0.."
+set ARCH=%1
+set COMP=%2
+if "%ARCH%"=="" set ARCH=x64
+if "%COMP%"=="" set COMP=cl
+if not "%1"=="" shift /1
+if not "%1"=="" shift /1
+set EXTRA_FLAGS=
+:flagloop
+if "%1"=="" goto flagsdone
+set EXTRA_FLAGS=!EXTRA_FLAGS! %1
+shift /1
+goto flagloop
+:flagsdone
 
-set MODS=/DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_HD /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_SILENTPAYMENTS /DENABLE_MODULE_ELLSQ
-set INC=/Iinclude /Isrc /I..\src /I..\include
-set FLAGS=/nologo /O2 /W3 /WX /wd4146 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS %MODS% %INC%
+call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" %ARCH% || exit /b 1
 
-echo === [1/3] Compiling libsecp521r1 objects (MSVC int128_struct) ===
-cl %FLAGS% /c src\secp521r1.c /Fobuild\secp521r1.obj || exit /b 1
-cl %FLAGS% /c src\precomputed_ecmult.c /Fobuild\precomputed_ecmult.obj || exit /b 1
-cl %FLAGS% /c src\precomputed_ecmult_gen.c /Fobuild\precomputed_ecmult_gen.obj || exit /b 1
+if /I "%COMP%"=="clang-cl" (
+    set "PATH=C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin;%PATH%"
+    set CC=clang-cl.exe
+    set WARN=/W3 /WX /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function
+    if /I "%ARCH%"=="x86" set WARN=!WARN! -m32
+) else (
+    set CC=cl.exe
+    set WARN=/W3 /WX /D_CRT_SECURE_NO_WARNINGS /wd4146 /wd4244 /wd4267
+)
 
-echo === [2/3] Building and running test_core + test_verify + test_exhaustive ===
-cl %FLAGS% /DVERIFY src\tests.c /Febuild\test_core.exe || exit /b 1
-build\test_core.exe 32 || exit /b 1
+set MODS=/DECMULT_WINDOW_SIZE=13 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_HD /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_SILENTPAYMENTS /DENABLE_MODULE_ELLSQ
+set INC=/Iinclude /Isrc /I..\src
+set B=build-ci-win
 
-cl %FLAGS% src\test_verify.c build\secp521r1.obj build\precomputed_ecmult.obj build\precomputed_ecmult_gen.obj /Febuild\test_verify.exe || exit /b 1
-build\test_verify.exe || exit /b 1
+cd /d "%P521_DIR%" || exit /b 1
+if exist %B% rmdir /s /q %B%
+mkdir %B% || exit /b 1
 
-cl %FLAGS% src\tests_exhaustive.c build\precomputed_ecmult.obj build\precomputed_ecmult_gen.obj /Febuild\test_exhaustive.exe || exit /b 1
-build\test_exhaustive.exe || exit /b 1
+REM 1. Build static library libsecp521r1.lib and verify public-header co-inclusion link test.
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\secp521r1.c /Fo%B%\secp521r1.obj || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\precomputed_ecmult.c /Fo%B%\precomputed_ecmult.obj || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\precomputed_ecmult_gen.c /Fo%B%\precomputed_ecmult_gen.obj || goto fail
+lib.exe /nologo /OUT:%B%\libsecp521r1.lib %B%\secp521r1.obj %B%\precomputed_ecmult.obj %B%\precomputed_ecmult_gen.obj || goto fail
 
-echo === [3/3] Testing field_21x25 (USE_FORCE_WIDEMUL_INT64) ===
-cl %FLAGS% /DUSE_FORCE_WIDEMUL_INT64 /DVERIFY src\tests.c /Febuild\test_core32.exe || exit /b 1
-build\test_core32.exe 16 || exit /b 1
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% /DSECP521R1_STATIC /Iinclude /I..\include src\test_link.c %B%\libsecp521r1.lib /Fe%B%\test_link.exe /Fo%B%\ || goto fail
 
-echo p521/ci/ci_win.bat: ALL MSVC CHECKS PASSED.
+REM 2. Build core, API/vector verification, exhaustive, and small-order exhaustive tests (normal + VERIFY).
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %INC% src\tests.c /Fe%B%\test_core.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %INC% src\tests.c /Fe%B%\test_core_v.exe /Fo%B%\ || goto fail
+
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% /DSECP521R1_STATIC %INC% src\test_verify.c %B%\libsecp521r1.lib /Fe%B%\test_verify.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% /DSECP521R1_STATIC %INC% src\test_verify.c src\secp521r1.c %B%\precomputed_ecmult.obj %B%\precomputed_ecmult_gen.obj /Fe%B%\test_verify_v.exe /Fo%B%\ || goto fail
+
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% src\tests_exhaustive.c %B%\precomputed_ecmult.obj %B%\precomputed_ecmult_gen.obj /Fe%B%\test_exhaustive.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% src\tests_exhaustive.c %B%\precomputed_ecmult.obj %B%\precomputed_ecmult_gen.obj /Fe%B%\test_exhaustive_v.exe /Fo%B%\ || goto fail
+
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DEXHAUSTIVE_TEST_ORDER=7 src\tests_exhaustive.c src\precomputed_ecmult.c src\precomputed_ecmult_gen.c /Fe%B%\test_ex_ord_7.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DEXHAUSTIVE_TEST_ORDER=7 src\tests_exhaustive.c src\precomputed_ecmult.c src\precomputed_ecmult_gen.c /Fe%B%\test_ex_ord_7_v.exe /Fo%B%\ || goto fail
+
+REM 3. Run all compiled Windows test binaries.
+%B%\test_link.exe || goto fail
+%B%\test_core.exe 32 || goto fail
+%B%\test_core_v.exe 16 || goto fail
+%B%\test_verify.exe || goto fail
+%B%\test_verify_v.exe || goto fail
+%B%\test_exhaustive.exe || goto fail
+%B%\test_exhaustive_v.exe || goto fail
+%B%\test_ex_ord_7.exe || goto fail
+%B%\test_ex_ord_7_v.exe || goto fail
+
+REM 4. When no widemul override was specified on x64, also exercise portable 32-bit field_21x25.
+if "%EXTRA_FLAGS%"=="" (
+    %CC% /nologo /O2 %WARN% /DUSE_FORCE_WIDEMUL_INT64 /DVERIFY %INC% src\tests.c /Fe%B%\test_core32.exe /Fo%B%\ || goto fail
+    %B%\test_core32.exe 16 || goto fail
+)
+
+rmdir /s /q %B%
+echo p521\ci\ci_win.bat: all checks passed
 exit /b 0
+
+:fail
+if exist %B% rmdir /s /q %B%
+exit /b 1

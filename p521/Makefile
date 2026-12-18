@@ -22,11 +22,14 @@ DEFS = -DECMULT_WINDOW_SIZE=$(ECMULT_WINDOW_SIZE) $(P521_MODULES)
 P521INC = -Iinclude -Isrc -I../src
 SECPFLAGS = -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG -I../include -I../src
 
-# On x86-64, upstream libsecp256k1 uses its x86-64 assembly by default.
-ARCH := $(shell uname -m)
-ifneq ($(filter x86_64 amd64,$(ARCH)),)
+# On x86-64, upstream libsecp256k1 uses its x86-64 assembly by default
+# (skip under sanitizers or widemul overrides to avoid register-pressure / mismatch).
+ARCH := $(shell $(CC) -dumpmachine 2>/dev/null || uname -m)
+ifneq ($(findstring x86_64,$(ARCH))$(findstring amd64,$(ARCH)),)
 ifeq ($(findstring USE_FORCE_WIDEMUL_,$(CFLAGS)),)
+ifeq ($(findstring -fsanitize=,$(CFLAGS)),)
 SECPFLAGS += -DUSE_ASM_X86_64
+endif
 endif
 endif
 
@@ -91,9 +94,9 @@ $(B)/test_core_verify: src/tests.c $(P521_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DVERIFY $(P521INC) src/tests.c -o $@
 
 $(B)/test_verify: src/test_verify.c $(B)/libsecp521r1.a $(P521_DEPS) $(B)/.flags
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) $(P521INC) src/test_verify.c $(B)/libsecp521r1.a -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC $(P521INC) src/test_verify.c $(B)/libsecp521r1.a -o $@
 $(B)/test_verify_verify: src/test_verify.c src/secp521r1.c $(P521_PRE_OBJS) $(P521_DEPS) $(B)/.flags
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY $(P521INC) src/test_verify.c src/secp521r1.c $(P521_PRE_OBJS) -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY -DSECP521R1_STATIC $(P521INC) src/test_verify.c src/secp521r1.c $(P521_PRE_OBJS) -o $@
 
 $(B)/test_exhaustive: src/tests_exhaustive.c $(P521_PRE_OBJS) $(P521_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) $(P521INC) src/tests_exhaustive.c $(P521_PRE_OBJS) -o $@
@@ -101,7 +104,7 @@ $(B)/test_exhaustive_verify: src/tests_exhaustive.c $(P521_PRE_OBJS) $(P521_DEPS
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY $(P521INC) src/tests_exhaustive.c $(P521_PRE_OBJS) -o $@
 
 $(B)/test_link: src/test_link.c $(B)/libsecp521r1.a $(SECP_OBJS) $(P521_DEPS) $(B)/.flags
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -I../include $(P521INC) src/test_link.c $(B)/libsecp521r1.a $(SECP_OBJS) -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC -I../include $(P521INC) src/test_link.c $(B)/libsecp521r1.a $(SECP_OBJS) -o $@
 
 $(B)/ctime_tests: src/ctime_tests.c $(P521_PRE_OBJS) $(P521_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVALGRIND $(P521INC) src/ctime_tests.c $(P521_PRE_OBJS) -o $@
@@ -117,10 +120,16 @@ check-exhaustive-orders: $(B)/.flags
 	@echo "check-exhaustive-orders: orders 7, 17, 61 ALL PASSED"
 
 $(B)/fuzz_p521: fuzz/fuzz_p521.c $(B)/libsecp521r1.a $(P521_DEPS) $(B)/.flags
-	$(CC) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) $(DEFS) -DFUZZ_STANDALONE $(P521INC) fuzz/fuzz_p521.c src/secp521r1.c src/precomputed_ecmult.c src/precomputed_ecmult_gen.c -o $@
+	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC -DFUZZ_STANDALONE $(P521INC) fuzz/fuzz_p521.c src/secp521r1.c src/precomputed_ecmult.c src/precomputed_ecmult_gen.c -o $@
 
 check-fuzz: $(B)/fuzz_p521
-	./$(B)/fuzz_p521
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(B)/fuzz_p521
+
+$(B)/fuzz_p521_libfuzzer: fuzz/fuzz_p521.c $(P521_DEPS) $(B)/.flags
+	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC $(P521INC) fuzz/fuzz_p521.c src/secp521r1.c src/precomputed_ecmult.c src/precomputed_ecmult_gen.c -o $@
+
+fuzz-libfuzzer: $(B)/fuzz_p521_libfuzzer
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(B)/fuzz_p521_libfuzzer -runs=5000 -max_len=256
 
 # ---- Benchmarks ------------------------------------------------------------
 
@@ -160,4 +169,4 @@ bench: check $(B)/verify_bench $(B)/fe_bench
 clean:
 	rm -rf $(B)
 
-.PHONY: all check check-ctime check-exhaustive-orders check-fuzz bench precompute clean FORCE
+.PHONY: all check check-ctime check-exhaustive-orders check-fuzz fuzz-libfuzzer bench precompute clean FORCE
