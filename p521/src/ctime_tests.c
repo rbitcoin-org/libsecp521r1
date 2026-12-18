@@ -248,6 +248,24 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
         SECP256K1_CHECKMEM_DEFINE(adap_sig, sizeof(adap_sig));
         SECP256K1_CHECKMEM_DEFINE(key2, sizeof(key2));
         CHECK(ret == 1);
+
+        {
+            unsigned char extracted[66];
+            SECP256K1_CHECKMEM_UNDEFINE(adap_sig, sizeof(adap_sig));
+            SECP256K1_CHECKMEM_UNDEFINE(presig, sizeof(presig));
+            ret = secp521r1_adaptor_extract(ctx, extracted, adap_sig, presig, &pk2);
+            SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+            SECP256K1_CHECKMEM_DEFINE(extracted, sizeof(extracted));
+            CHECK(ret == 1 && memcmp(extracted, key2, 66) == 0);
+
+            /* Mismatched adaptor point must also reject in constant time. */
+            ret = secp521r1_adaptor_extract(ctx, extracted, adap_sig, presig, &pk);
+            SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+            SECP256K1_CHECKMEM_DEFINE(extracted, sizeof(extracted));
+            SECP256K1_CHECKMEM_DEFINE(adap_sig, sizeof(adap_sig));
+            SECP256K1_CHECKMEM_DEFINE(presig, sizeof(presig));
+            CHECK(ret == 0);
+        }
     }
 
     {
@@ -314,6 +332,24 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
         SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
         SECP256K1_CHECKMEM_DEFINE(&psig, sizeof(psig));
         CHECK(ret == 1);
+
+        /* Counter-based nonce generation (tainted keypair + extra_input32). */
+        {
+            secp521r1_musig_secnonce snc;
+            secp521r1_musig_pubnonce pnc;
+            unsigned char extra32[32];
+            memset(extra32, 0x77, sizeof(extra32));
+            SECP256K1_CHECKMEM_UNDEFINE(&kp, sizeof(kp));
+            SECP256K1_CHECKMEM_UNDEFINE(extra32, sizeof(extra32));
+            ret = secp521r1_musig_nonce_gen_counter(ctx, &snc, &pnc, 42ULL, &kp, msg32, sizeof(msg32), &cache, extra32);
+            SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+            SECP256K1_CHECKMEM_DEFINE(&pnc, sizeof(pnc));
+            SECP256K1_CHECKMEM_DEFINE(&kp, sizeof(kp));
+            SECP256K1_CHECKMEM_DEFINE(extra32, sizeof(extra32));
+            CHECK(ret == 1);
+            /* Zero secret nonce */
+            memset(&snc, 0, sizeof(snc));
+        }
     }
 
     /* 8. Silent Payments label_create, sender_create_outputs, recipient_scan_outputs */
@@ -382,6 +418,94 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
         SECP256K1_CHECKMEM_DEFINE(sh_a, 32);
         SECP256K1_CHECKMEM_DEFINE(key, 66);
         CHECK(ret == 1);
+
+        /* 10. Invalid-secret constant-time rejection paths (0, exact n, 0xff^66). */
+        {
+            unsigned char bad_keys[3][66];
+            secp256k1_scalar n_m1;
+            int bidx;
+            memset(bad_keys[0], 0, 66); /* 0 */
+            secp256k1_scalar_negate(&n_m1, &secp256k1_scalar_one);
+            secp256k1_scalar_get_b66(bad_keys[1], &n_m1);
+            bad_keys[1][65] = (unsigned char)(bad_keys[1][65] + 1); /* exact n */
+            memset(bad_keys[2], 0xff, 66); /* 2^528 - 1 */
+
+            for (bidx = 0; bidx < 3; bidx++) {
+                secp521r1_pubkey bad_pk;
+                secp521r1_keypair bad_kp;
+                secp521r1_ecdsa_signature bad_sig;
+                secp521r1_ecdsa_recoverable_signature bad_rsig;
+                secp521r1_silentpayments_label bad_lbl;
+                secp521r1_silentpayments_recipient bad_rec;
+                const secp521r1_silentpayments_recipient *bad_recs[1];
+                secp521r1_pubkey bad_out;
+                secp521r1_pubkey *bad_outs[1];
+                const unsigned char *bad_sks[1];
+                secp521r1_silentpayments_prevouts_summary bad_ps;
+                const secp521r1_pubkey *inp_pks[1];
+                const secp521r1_pubkey *tx_outs[1];
+                secp521r1_silentpayments_found_output bad_fo;
+                secp521r1_silentpayments_found_output *bad_fos[1];
+                unsigned char bad_outpoint[36], bad_tweak[66], bad_ell[132], bad_sh[64];
+                uint32_t bad_nf = 0;
+
+                memset(bad_outpoint, 0x44, sizeof(bad_outpoint));
+                inp_pks[0] = &pk;
+                CHECK(secp521r1_silentpayments_recipient_prevouts_summary_create(ctx, &bad_ps, bad_outpoint, inp_pks, 1) == 1);
+                bad_rec.scan_pubkey = pk2; bad_rec.spend_pubkey = pk; bad_rec.index = 0;
+                bad_recs[0] = &bad_rec;
+                bad_outs[0] = &bad_out;
+                bad_sks[0] = bad_keys[bidx];
+                tx_outs[0] = &pk;
+                bad_fos[0] = &bad_fo;
+
+                SECP256K1_CHECKMEM_UNDEFINE(bad_keys[bidx], 66);
+                ret = secp521r1_ec_seckey_verify(ctx, bad_keys[bidx]);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ec_pubkey_create(ctx, &bad_pk, bad_keys[bidx]);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ecdsa_sign(ctx, &bad_sig, msg64, bad_keys[bidx], NULL, NULL);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ecdsa_sign_recoverable(ctx, &bad_rsig, msg64, bad_keys[bidx], NULL, NULL);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ecdh(ctx, bad_sh, &pk2, bad_keys[bidx], NULL, NULL);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_keypair_create(ctx, &bad_kp, bad_keys[bidx]);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ellsq_create(ctx, bad_ell, bad_keys[bidx], aux32);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_ellsq_xdh(ctx, bad_sh, ell_a, ell_b, bad_keys[bidx], 0, NULL, NULL);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_silentpayments_recipient_label_create(ctx, &bad_lbl, bad_tweak, bad_keys[bidx], 1);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_silentpayments_sender_create_outputs(ctx, bad_outs, bad_recs, 1, bad_outpoint, NULL, 0, bad_sks, 1);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+
+                ret = secp521r1_silentpayments_recipient_scan_outputs(ctx, bad_fos, &bad_nf, tx_outs, 1, bad_keys[bidx], &bad_ps, &pk, NULL, NULL);
+                SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+                CHECK(ret == 0);
+                SECP256K1_CHECKMEM_DEFINE(bad_keys[bidx], 66);
+            }
+        }
     }
 }
 

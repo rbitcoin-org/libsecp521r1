@@ -153,10 +153,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             break;
         }
         case 5: {
-            /* MuSig2 pubnonce / aggnonce / partial_sig parse round-trip. */
+            /* MuSig2 pubnonce / aggnonce / partial_sig parse round-trip & keyagg duplicate check. */
             if (len >= 132) {
                 secp521r1_musig_pubnonce pn;
                 secp521r1_musig_aggnonce an;
+                secp521r1_pubkey pk1, pk2, agg;
+                secp521r1_musig_keyagg_cache cache;
                 unsigned char out[132];
                 if (secp521r1_musig_pubnonce_parse(fuzz_ctx, &pn, buf)) {
                     FUZZ_CHECK(secp521r1_musig_pubnonce_serialize(fuzz_ctx, out, &pn) == 1);
@@ -165,6 +167,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 if (secp521r1_musig_aggnonce_parse(fuzz_ctx, &an, buf)) {
                     FUZZ_CHECK(secp521r1_musig_aggnonce_serialize(fuzz_ctx, out, &an) == 1);
                     FUZZ_CHECK(memcmp(out, buf, 132) == 0);
+                }
+                if (secp521r1_ec_pubkey_parse(fuzz_ctx, &pk1, buf, 66) &&
+                    secp521r1_ec_pubkey_parse(fuzz_ctx, &pk2, buf + 66, 66)) {
+                    const secp521r1_pubkey *pks[2];
+                    pks[0] = &pk1;
+                    pks[1] = &pk2;
+                    if (secp521r1_ec_pubkey_cmp(fuzz_ctx, &pk1, &pk2) == 0) {
+                        /* Duplicate pubkeys MUST be rejected! */
+                        FUZZ_CHECK(secp521r1_musig_pubkey_agg(fuzz_ctx, &agg, &cache, pks, 2) == 0);
+                    } else {
+                        int agg_ok = secp521r1_musig_pubkey_agg(fuzz_ctx, &agg, &cache, pks, 2);
+                        (void)agg_ok;
+                    }
                 }
             }
             if (len >= 66) {
@@ -203,6 +218,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 fos[0] = &fo;
                 memcpy(ps.data, buf, 203);
                 ok = secp521r1_silentpayments_recipient_scan_outputs(fuzz_ctx, fos, &nf, tx_outs, 1, sk, &ps, &pk, NULL, NULL);
+                FUZZ_CHECK(nf <= 1);
                 (void)ok;
             }
             break;
@@ -242,7 +258,7 @@ int main(void) {
         /* Exercise edge bytes (0x00, 0x80, 0x30 0x81, etc.) regularly */
         if ((iter & 31) == 0) {
             memset(buf + 1, 0, n - 1);
-        } else if ((iter & 31) == 1) {
+        } else if ((iter & 31) == 1 && n >= 3) {
             buf[1] = 0x30; buf[2] = 0x81;
         }
         LLVMFuzzerTestOneInput(buf, n);

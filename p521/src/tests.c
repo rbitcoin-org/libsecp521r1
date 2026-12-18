@@ -123,6 +123,15 @@ static void run_field_tests(void) {
     secp256k1_fe_set_int(&b, 1);
     CHECK(secp256k1_fe_equal(&a, &b));
 
+    /* Deterministic non-square test: p = 2^521 - 1 == 3 (mod 4), so -1 is a non-square. */
+    secp256k1_fe_set_int(&a, 1);
+    secp256k1_fe_negate(&a, &a, 1);
+    secp256k1_fe_normalize(&a);
+    CHECK(secp256k1_fe_is_square_var(&a) == 0);
+    CHECK(secp256k1_fe_sqrt(&r, &a) == 0);
+    secp256k1_fe_sqr(&r2, &r);
+    CHECK(secp256k1_fe_equal(&r2, &secp256k1_fe_one));
+
     /* 3. Worst-case magnitude bounds stress test (MUL_MAG = 8, MAX_MAG = 32, fe_half = 16). */
     {
         secp256k1_fe b8, b8b, b16, b32, prod, prod_norm;
@@ -259,6 +268,53 @@ static void run_scalar_tests(void) {
         CHECK(ov == 1 && secp256k1_scalar_is_zero(&a));
         CHECK(secp256k1_scalar_set_b66_seckey(&a, buf) == 0);
 
+        /* n + 1 -> overflow == 1, reduced to 1 (both set_b66 and set_b66_wide). */
+        buf[65] += 1;
+        secp256k1_scalar_set_b66(&a, buf, &ov);
+        CHECK(ov == 1 && secp256k1_scalar_is_one(&a));
+        secp256k1_scalar_set_b66_wide(&b, buf);
+        CHECK(secp256k1_scalar_is_one(&b));
+
+        /* 2^521 = n + nc -> set_b66_wide(2^521) == (2^521 - n) mod n; also 2^521 = 2 * 2^520. */
+        memset(buf, 0, 66);
+        buf[0] = 0x02;
+        secp256k1_scalar_set_b66_wide(&a, buf);
+        secp256k1_scalar_set_int(&b, 0);
+        secp256k1_scalar_cadd_bit(&b, 520, 1);
+        secp256k1_scalar_add(&c, &b, &b);
+        CHECK(secp256k1_scalar_eq(&a, &c));
+
+        /* 0xff^66 = 2^528 - 1 == 128*(2^521 mod n) - 1 (mod n). */
+        memset(buf, 0xff, 66);
+        secp256k1_scalar_set_b66(&a, buf, &ov);
+        CHECK(ov == 1);
+        CHECK(secp256k1_scalar_set_b66_seckey(&d, buf) == 0);
+        secp256k1_scalar_set_b66_wide(&b, buf);
+        {
+            secp256k1_scalar s128, prod;
+            secp256k1_scalar_set_int(&s128, 128);
+            secp256k1_scalar_mul(&prod, &c, &s128);
+            secp256k1_scalar_add(&prod, &prod, &n_minus_1);
+            CHECK(secp256k1_scalar_eq(&b, &prod));
+        }
+
+        /* scalar_cadd_bit and scalar_shr_int exact checks. */
+        {
+            secp256k1_scalar x, y;
+            unsigned int lo;
+            secp256k1_scalar_set_int(&x, 0);
+            secp256k1_scalar_cadd_bit(&x, 0, 1);
+            secp256k1_scalar_cadd_bit(&x, 7, 1);
+            secp256k1_scalar_cadd_bit(&x, 70, 0); /* flag == 0: no-op */
+            secp256k1_scalar_cadd_bit(&x, 70, 1);
+            y = x;
+            lo = secp256k1_scalar_shr_int(&y, 8);
+            CHECK(lo == 129U); /* 1 + 128 */
+            secp256k1_scalar_set_int(&c, 0);
+            secp256k1_scalar_cadd_bit(&c, 62, 1);
+            CHECK(secp256k1_scalar_eq(&y, &c));
+        }
+
         /* Zero rejected by seckey */
         memset(buf, 0, 66);
         CHECK(secp256k1_scalar_set_b66_seckey(&a, buf) == 0);
@@ -313,7 +369,7 @@ static void run_scalar_tests(void) {
 
     /* 4. Adversarial Half-GCD inputs: 1, 2, n-1, n-2, 2^261-1, 2^261, 2^261+1, 2^520, Fibonacci-like ratios. */
     {
-        secp256k1_scalar edges[10];
+        secp256k1_scalar edges[12];
         int k;
         secp256k1_scalar_set_int(&edges[0], 1);
         secp256k1_scalar_set_int(&edges[1], 2);
@@ -325,11 +381,32 @@ static void run_scalar_tests(void) {
         secp256k1_scalar_set_int(&edges[7], 0); secp256k1_scalar_cadd_bit(&edges[7], 520, 1); /* 2^520 */
         secp256k1_scalar_set_int(&edges[8], 0); secp256k1_scalar_cadd_bit(&edges[8], 260, 1); /* 2^260 */
         secp256k1_scalar_inverse(&edges[9], &edges[5]); /* inverse of 2^261 - 1 */
-        for (k = 0; k < 10; k++) {
+        /* Fibonacci-like worst-case Euclidean quotients (F_370 / F_371 mod n) */
+        {
+            secp256k1_scalar fa, fb, fn;
+            int fi;
+            secp256k1_scalar_set_int(&fa, 1);
+            secp256k1_scalar_set_int(&fb, 1);
+            for (fi = 0; fi < 370; fi++) {
+                secp256k1_scalar_add(&fn, &fa, &fb);
+                fa = fb;
+                fb = fn;
+            }
+            edges[10] = fa;
+            secp256k1_scalar_inverse(&fn, &fb);
+            secp256k1_scalar_mul(&edges[11], &fa, &fn);
+        }
+        for (k = 0; k < 12; k++) {
             int u_neg = 0;
+            secp256k1_scalar lhs, rhs;
             CHECK(p521_scalar_half_gcd(&u, &u_neg, &v, &edges[k]) == 1);
+            CHECK(!secp256k1_scalar_is_zero(&v));
             CHECK(u.d[4] < 0x20ULL && u.d[5] == 0 && u.d[6] == 0 && u.d[7] == 0 && u.d[8] == 0);
             CHECK(v.d[4] < 0x20ULL && v.d[5] == 0 && v.d[6] == 0 && v.d[7] == 0 && v.d[8] == 0);
+            secp256k1_scalar_mul(&lhs, &v, &edges[k]);
+            rhs = u;
+            if (u_neg) secp256k1_scalar_negate(&rhs, &rhs);
+            CHECK(secp256k1_scalar_eq(&lhs, &rhs));
         }
     }
     printf("  scalar & 2D Antipa Half-GCD tests passed.\n");

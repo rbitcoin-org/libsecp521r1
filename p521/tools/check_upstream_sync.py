@@ -54,16 +54,22 @@ def collect_reused_upstream_headers():
         with open(cur) as f:
             text = f.read()
         for inc in INC_RE.findall(text):
+            # C preprocessor resolves #include "..." in cur_dir first, then -I paths (P521_SRC, UP_SRC).
+            cand = os.path.normpath(os.path.join(cur_dir, inc))
+            if cand.startswith(UP_SRC + os.sep) and os.path.isfile(cand):
+                rel = os.path.relpath(cand, ROOT_DIR).replace(os.sep, "/")
+                if rel not in reused:
+                    reused.add(rel)
+                    queue.append(cand)
+                continue
             if os.path.isfile(os.path.join(P521_SRC, inc)):
                 continue
-            for base in (cur_dir, UP_SRC):
-                cand = os.path.normpath(os.path.join(base, inc))
-                if cand.startswith(UP_SRC + os.sep) and os.path.isfile(cand):
-                    rel = os.path.relpath(cand, ROOT_DIR).replace(os.sep, "/")
-                    if rel not in reused:
-                        reused.add(rel)
-                        queue.append(cand)
-                    break
+            cand = os.path.normpath(os.path.join(UP_SRC, inc))
+            if cand.startswith(UP_SRC + os.sep) and os.path.isfile(cand):
+                rel = os.path.relpath(cand, ROOT_DIR).replace(os.sep, "/")
+                if rel not in reused:
+                    reused.add(rel)
+                    queue.append(cand)
     return reused
 
 

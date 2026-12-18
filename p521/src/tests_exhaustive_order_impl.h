@@ -186,6 +186,7 @@ static void ex_test_ecmult(const secp521r1_context *ctx, const secp256k1_ge *gro
 
 static void ex_test_ecdsa_schnorr(const secp521r1_context *ctx) {
     int sk_i, k_i;
+    int schnorr_ok = 0, ecdsa_ok = 0, rsig_ok = 0;
     for (sk_i = 1; sk_i < EXHAUSTIVE_TEST_ORDER; sk_i++) {
         unsigned char sk[66], msg64[64], sig132[132], aux32[32];
         secp521r1_pubkey pk;
@@ -200,6 +201,7 @@ static void ex_test_ecdsa_schnorr(const secp521r1_context *ctx) {
         memset(aux32, (unsigned char)(sk_i ^ 0x5a), sizeof(aux32));
         if (secp521r1_schnorrsig_sign(ctx, sig132, msg64, 32, &kp, aux32)) {
             CHECK_EX(secp521r1_schnorrsig_verify(ctx, sig132, msg64, 32, &pk) == 1, "ex schnorr verify", sk_i);
+            schnorr_ok++;
         }
 
         /* ECDSA sign + verify across nonces */
@@ -211,6 +213,7 @@ static void ex_test_ecdsa_schnorr(const secp521r1_context *ctx) {
             msg64[63] = (unsigned char)((sk_i + k_i) % EXHAUSTIVE_TEST_ORDER);
             if (secp521r1_ecdsa_sign(ctx, &sig, msg64, sk, ex_ecdsa_nonce_smallint, &nonce_data)) {
                 CHECK_EX(secp521r1_ecdsa_verify(ctx, &sig, msg64, &pk) == 1, "ex ecdsa verify", sk_i * EXHAUSTIVE_TEST_ORDER + k_i);
+                ecdsa_ok++;
             }
             nonce_data = k_i;
             if (secp521r1_ecdsa_sign_recoverable(ctx, &rsig, msg64, sk, ex_ecdsa_nonce_smallint, &nonce_data)) {
@@ -223,9 +226,139 @@ static void ex_test_ecdsa_schnorr(const secp521r1_context *ctx) {
                 CHECK_EX(recid >= 0 && recid <= 3, "ex recid range", sk_i * EXHAUSTIVE_TEST_ORDER + k_i);
                 CHECK_EX(secp521r1_ecdsa_signature_serialize_compact(ctx, ser2, &conv_sig) == 1, "ex conv ser", sk_i * EXHAUSTIVE_TEST_ORDER + k_i);
                 CHECK_EX(memcmp(ser1, ser2, 132) == 0, "ex rsig==sig", sk_i * EXHAUSTIVE_TEST_ORDER + k_i);
+                rsig_ok++;
             }
         }
     }
+    CHECK_EX(schnorr_ok > 0, "ex schnorr non-zero count", schnorr_ok);
+    CHECK_EX(ecdsa_ok > 0, "ex ecdsa non-zero count", ecdsa_ok);
+    CHECK_EX(rsig_ok > 0, "ex rsig non-zero count", rsig_ok);
+}
+
+static void ex_test_modules(const secp521r1_context *ctx) {
+    int a, b, musig_ok = 0, adap_ok = 0;
+
+    /* 1. ECDH symmetry, Extrakeys tweak_add, pubkey_tweak_mul, and pubkey_combine
+     *    across all nonzero pairs (a, b). */
+    for (a = 1; a < EXHAUSTIVE_TEST_ORDER; a++) {
+        unsigned char ska[66];
+        secp521r1_pubkey pka;
+        ex_scalar_bytes(ska, a);
+        CHECK_EX(secp521r1_ec_pubkey_create(ctx, &pka, ska) == 1, "ex mod pka", a);
+
+        for (b = 1; b < EXHAUSTIVE_TEST_ORDER; b++) {
+            unsigned char skb[66], sh1[32], sh2[32];
+            secp521r1_pubkey pkb, pk_t, kp_pk, pk_mul, pk_comb, pk_exp;
+            const secp521r1_pubkey *pair[2];
+            secp521r1_keypair kp;
+            int sum = (a + b) % EXHAUSTIVE_TEST_ORDER;
+            int prod = (a * b) % EXHAUSTIVE_TEST_ORDER;
+
+            ex_scalar_bytes(skb, b);
+            CHECK_EX(secp521r1_ec_pubkey_create(ctx, &pkb, skb) == 1, "ex mod pkb", b);
+            CHECK_EX(secp521r1_ecdh(ctx, sh1, &pkb, ska, NULL, NULL) == 1, "ex ecdh 1", a * EXHAUSTIVE_TEST_ORDER + b);
+            CHECK_EX(secp521r1_ecdh(ctx, sh2, &pka, skb, NULL, NULL) == 1, "ex ecdh 2", a * EXHAUSTIVE_TEST_ORDER + b);
+            CHECK_EX(memcmp(sh1, sh2, 32) == 0, "ex ecdh sym", a * EXHAUSTIVE_TEST_ORDER + b);
+
+            CHECK_EX(secp521r1_keypair_create(ctx, &kp, ska) == 1, "ex mod kp", a);
+            pk_t = pka;
+            pair[0] = &pka; pair[1] = &pkb;
+            if (sum == 0) {
+                CHECK_EX(secp521r1_keypair_tweak_add(ctx, &kp, skb) == 0, "ex kp tweak zero", a);
+                CHECK_EX(secp521r1_ec_pubkey_tweak_add(ctx, &pk_t, skb) == 0, "ex pk tweak zero", a);
+                CHECK_EX(secp521r1_ec_pubkey_combine(ctx, &pk_comb, pair, 2) == 0, "ex combine zero", a);
+            } else {
+                CHECK_EX(secp521r1_keypair_tweak_add(ctx, &kp, skb) == 1, "ex kp tweak", a);
+                CHECK_EX(secp521r1_ec_pubkey_tweak_add(ctx, &pk_t, skb) == 1, "ex pk tweak", a);
+                CHECK_EX(secp521r1_keypair_pub(ctx, &kp_pk, &kp) == 1, "ex kp pub", a);
+                CHECK_EX(secp521r1_ec_pubkey_cmp(ctx, &kp_pk, &pk_t) == 0, "ex kp==pk tweak", a);
+                CHECK_EX(secp521r1_ec_pubkey_combine(ctx, &pk_comb, pair, 2) == 1, "ex combine", a);
+                CHECK_EX(secp521r1_ec_pubkey_cmp(ctx, &pk_comb, &pk_t) == 0, "ex combine==tweak", a);
+            }
+
+            pk_mul = pka;
+            CHECK_EX(secp521r1_ec_pubkey_tweak_mul(ctx, &pk_mul, skb) == 1, "ex pk tweak_mul", a);
+            {
+                unsigned char sk_prod[66];
+                ex_scalar_bytes(sk_prod, prod);
+                CHECK_EX(secp521r1_ec_pubkey_create(ctx, &pk_exp, sk_prod) == 1, "ex pk_exp", prod);
+                CHECK_EX(secp521r1_ec_pubkey_cmp(ctx, &pk_mul, &pk_exp) == 0, "ex mul==exp", a * EXHAUSTIVE_TEST_ORDER + b);
+            }
+        }
+    }
+
+    /* 2. MuSig2 2-of-2 sign/verify/agg across distinct key pairs. */
+    for (a = 1; a < EXHAUSTIVE_TEST_ORDER; a++) {
+        int lim = (EXHAUSTIVE_TEST_ORDER <= 17) ? EXHAUSTIVE_TEST_ORDER : (a + 3 < EXHAUSTIVE_TEST_ORDER ? a + 3 : EXHAUSTIVE_TEST_ORDER);
+        for (b = a + 1; b < lim; b++) {
+            unsigned char ska[66], skb[66], rA[32], rB[32], msg[32], sig132[132];
+            secp521r1_pubkey pka, pkb, agg_pk;
+            const secp521r1_pubkey *pks[2];
+            secp521r1_keypair kpa, kpb;
+            secp521r1_musig_keyagg_cache cache;
+            secp521r1_musig_secnonce snA, snB;
+            secp521r1_musig_pubnonce pnA, pnB;
+            const secp521r1_musig_pubnonce *pns[2];
+            secp521r1_musig_aggnonce aggn;
+            secp521r1_musig_session sess;
+            secp521r1_musig_partial_sig shA, shB;
+            const secp521r1_musig_partial_sig *shs[2];
+
+            ex_scalar_bytes(ska, a);
+            ex_scalar_bytes(skb, b);
+            CHECK_EX(secp521r1_keypair_create(ctx, &kpa, ska) == 1, "ex musig kpa", a);
+            CHECK_EX(secp521r1_keypair_create(ctx, &kpb, skb) == 1, "ex musig kpb", b);
+            CHECK_EX(secp521r1_keypair_pub(ctx, &pka, &kpa) == 1, "ex musig pka", a);
+            CHECK_EX(secp521r1_keypair_pub(ctx, &pkb, &kpb) == 1, "ex musig pkb", b);
+            pks[0] = &pka; pks[1] = &pkb;
+            if (!secp521r1_musig_pubkey_agg(ctx, &agg_pk, &cache, pks, 2)) {
+                continue;
+            }
+            memset(msg, (unsigned char)(a ^ b), sizeof(msg));
+            memset(rA, (unsigned char)(a + 10), sizeof(rA));
+            memset(rB, (unsigned char)(b + 20), sizeof(rB));
+            if (!secp521r1_musig_nonce_gen(ctx, &snA, &pnA, rA, ska, &pka, msg, sizeof(msg), &cache)) continue;
+            if (!secp521r1_musig_nonce_gen(ctx, &snB, &pnB, rB, skb, &pkb, msg, sizeof(msg), &cache)) continue;
+            pns[0] = &pnA; pns[1] = &pnB;
+            if (!secp521r1_musig_nonce_agg(ctx, &aggn, pns, 2)) continue;
+            if (!secp521r1_musig_nonce_process(ctx, &sess, &aggn, msg, sizeof(msg), &cache, NULL)) continue;
+            CHECK_EX(secp521r1_musig_partial_sign(ctx, &shA, &snA, &kpa, &cache, &sess) == 1, "ex musig psign A", a);
+            CHECK_EX(secp521r1_musig_partial_sign(ctx, &shB, &snB, &kpb, &cache, &sess) == 1, "ex musig psign B", b);
+            CHECK_EX(secp521r1_musig_partial_sig_verify(ctx, &shA, &pnA, &pka, &cache, &sess) == 1, "ex musig pver A", a);
+            CHECK_EX(secp521r1_musig_partial_sig_verify(ctx, &shB, &pnB, &pkb, &cache, &sess) == 1, "ex musig pver B", b);
+            shs[0] = &shA; shs[1] = &shB;
+            CHECK_EX(secp521r1_musig_partial_sig_agg(ctx, sig132, &sess, shs, 2) == 1, "ex musig agg", a);
+            CHECK_EX(secp521r1_schnorrsig_verify(ctx, sig132, msg, sizeof(msg), &agg_pk) == 1, "ex musig verify", a);
+            musig_ok++;
+        }
+    }
+    CHECK_EX(musig_ok > 0, "ex musig non-zero count", musig_ok);
+
+    /* 3. Schnorr Adaptor presign / preverify / adapt / extract across subgroup keys. */
+    for (a = 1; a < EXHAUSTIVE_TEST_ORDER; a++) {
+        unsigned char ska[66], skt[66], aux32[32], msg[32], presig[132], sig[132], ext[66];
+        secp521r1_keypair kpa;
+        secp521r1_pubkey pka, pkt;
+        int t_i = (a % (EXHAUSTIVE_TEST_ORDER - 1)) + 1;
+
+        ex_scalar_bytes(ska, a);
+        ex_scalar_bytes(skt, t_i);
+        CHECK_EX(secp521r1_keypair_create(ctx, &kpa, ska) == 1, "ex adap kp", a);
+        CHECK_EX(secp521r1_keypair_pub(ctx, &pka, &kpa) == 1, "ex adap pk", a);
+        CHECK_EX(secp521r1_ec_pubkey_create(ctx, &pkt, skt) == 1, "ex adap T", t_i);
+        memset(msg, (unsigned char)(a + 0x20), sizeof(msg));
+        memset(aux32, (unsigned char)(a + 0x40), sizeof(aux32));
+        if (!secp521r1_adaptor_presign(ctx, presig, msg, sizeof(msg), &kpa, &pkt, aux32)) {
+            continue;
+        }
+        CHECK_EX(secp521r1_adaptor_preverify(ctx, presig, msg, sizeof(msg), &pka, &pkt) == 1, "ex adap preverify", a);
+        CHECK_EX(secp521r1_adaptor_adapt(ctx, sig, presig, skt) == 1, "ex adap adapt", a);
+        CHECK_EX(secp521r1_schnorrsig_verify(ctx, sig, msg, sizeof(msg), &pka) == 1, "ex adap verify", a);
+        CHECK_EX(secp521r1_adaptor_extract(ctx, ext, sig, presig, &pkt) == 1, "ex adap extract", a);
+        CHECK_EX(memcmp(ext, skt, 66) == 0, "ex adap secret eq", a);
+        adap_ok++;
+    }
+    CHECK_EX(adap_ok > 0, "ex adaptor non-zero count", adap_ok);
 }
 
 int main(void) {
@@ -265,6 +398,7 @@ int main(void) {
     ex_test_group(group, groupj);
     ex_test_ecmult(ctx, group, groupj);
     ex_test_ecdsa_schnorr(ctx);
+    ex_test_modules(ctx);
 
     secp521r1_context_destroy(ctx);
     if (failures > 0) {

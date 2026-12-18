@@ -302,6 +302,15 @@ static void test_roasbeef_vectors(const secp521r1_context *ctx) {
         memset(rA, 0, 32); rA[31] = 6;
         memset(rB, 0, 32); rB[31] = 7;
         CHECK(secp521r1_musig_nonce_gen(ctx, &snA, &pnA, rA, sk3, &pkA, (const unsigned char *)"libp521", 7, &cache) == 1);
+        /* Verify session_secrand32 was zeroed on success (prevents accidental reuse!). */
+        {
+            unsigned char zero32[32];
+            secp521r1_musig_secnonce sn_bad;
+            secp521r1_musig_pubnonce pn_bad;
+            memset(zero32, 0, sizeof(zero32));
+            CHECK(memcmp(rA, zero32, 32) == 0);
+            CHECK(secp521r1_musig_nonce_gen(ctx, &sn_bad, &pn_bad, rA, sk3, &pkA, (const unsigned char *)"libp521", 7, &cache) == 0);
+        }
         CHECK(secp521r1_musig_nonce_gen(ctx, &snB, &pnB, rB, sk5, &pkB, (const unsigned char *)"libp521", 7, &cache) == 1);
         CHECK(secp521r1_musig_pubnonce_serialize(ctx, pn_ser, &pnA) == 1);
         CHECK(memcmp(pn_ser, p521_rv_shake_nonceA, 132) == 0);
@@ -311,11 +320,14 @@ static void test_roasbeef_vectors(const secp521r1_context *ctx) {
         CHECK(secp521r1_musig_nonce_agg(ctx, &aggn, pns, 2) == 1);
         CHECK(secp521r1_musig_nonce_process(ctx, &sess, &aggn, (const unsigned char *)"libp521", 7, &cache, NULL) == 1);
         CHECK(secp521r1_musig_partial_sign(ctx, &shA, &snA, &kpA, &cache, &sess) == 1);
-        /* Verify secnonce was immediately scrubbed (reuse MUST trigger illegal_cb & fail!). */
+        /* Verify secnonce bytes were explicitly zeroed and reuse triggers illegal_cb & fails! */
         {
+            unsigned char zero_sn[sizeof(snA.data)];
             int reuse_illegal = 0;
             secp521r1_musig_partial_sig dummy_sh;
             secp521r1_context *tmp_ctx = secp521r1_context_clone(ctx);
+            memset(zero_sn, 0, sizeof(zero_sn));
+            CHECK(memcmp(snA.data, zero_sn, sizeof(snA.data)) == 0);
             CHECK(tmp_ctx != NULL);
             secp521r1_context_set_illegal_callback(tmp_ctx, counting_illegal_cb, &reuse_illegal);
             CHECK(secp521r1_musig_partial_sign(tmp_ctx, &dummy_sh, &snA, &kpA, &cache, &sess) == 0);
@@ -408,6 +420,43 @@ static void test_roasbeef_vectors(const secp521r1_context *ctx) {
         /* Duplicate pubkeys MUST be rejected by musig_pubkey_agg! */
         pks[0] = &pkA; pks[1] = &pkA;
         CHECK(secp521r1_musig_pubkey_agg(ctx, &agg_pk, &cache, pks, 2) == 0);
+
+        /* Case 5: MuSig2 nonce_gen_counter + non-NULL adaptor point end-to-end round-trip! */
+        {
+            unsigned char adap_sk[66], extracted[66], extra32[32], presig[132], final_sig[132];
+            unsigned char pn1_ser[132], pn2_ser[132];
+            secp521r1_pubkey adap_pk;
+            secp521r1_musig_secnonce sn_tmp;
+            secp521r1_musig_pubnonce pn_tmp;
+
+            pks[0] = &pkA; pks[1] = &pkB;
+            CHECK(secp521r1_musig_pubkey_agg(ctx, &agg_pk, &cache, pks, 2) == 1);
+            set_small_be66(adap_sk, 0x77777U);
+            CHECK(secp521r1_ec_pubkey_create(ctx, &adap_pk, adap_sk) == 1);
+            memset(extra32, 0x42, sizeof(extra32));
+
+            CHECK(secp521r1_musig_nonce_gen_counter(ctx, &snA, &pnA, 0ULL, &kpA, msg32, 32, &cache, extra32) == 1);
+            CHECK(secp521r1_musig_nonce_gen_counter(ctx, &sn_tmp, &pn_tmp, 1ULL, &kpA, msg32, 32, &cache, extra32) == 1);
+            CHECK(secp521r1_musig_pubnonce_serialize(ctx, pn1_ser, &pnA) == 1);
+            CHECK(secp521r1_musig_pubnonce_serialize(ctx, pn2_ser, &pn_tmp) == 1);
+            CHECK(memcmp(pn1_ser, pn2_ser, 132) != 0);
+            CHECK(secp521r1_musig_nonce_gen_counter(ctx, &snB, &pnB, 0ULL, &kpB, msg32, 32, &cache, NULL) == 1);
+
+            pns[0] = &pnA; pns[1] = &pnB;
+            CHECK(secp521r1_musig_nonce_agg(ctx, &aggn, pns, 2) == 1);
+            CHECK(secp521r1_musig_nonce_process(ctx, &sess, &aggn, msg32, 32, &cache, &adap_pk) == 1);
+            CHECK(secp521r1_musig_partial_sign(ctx, &shA, &snA, &kpA, &cache, &sess) == 1);
+            CHECK(secp521r1_musig_partial_sign(ctx, &shB, &snB, &kpB, &cache, &sess) == 1);
+            CHECK(secp521r1_musig_partial_sig_verify(ctx, &shA, &pnA, &pkA, &cache, &sess) == 1);
+            CHECK(secp521r1_musig_partial_sig_verify(ctx, &shB, &pnB, &pkB, &cache, &sess) == 1);
+            shs[0] = &shA; shs[1] = &shB;
+            CHECK(secp521r1_musig_partial_sig_agg(ctx, presig, &sess, shs, 2) == 1);
+            CHECK(secp521r1_adaptor_preverify(ctx, presig, msg32, 32, &agg_pk, &adap_pk) == 1);
+            CHECK(secp521r1_adaptor_adapt(ctx, final_sig, presig, adap_sk) == 1);
+            CHECK(secp521r1_schnorrsig_verify(ctx, final_sig, msg32, 32, &agg_pk) == 1);
+            CHECK(secp521r1_adaptor_extract(ctx, extracted, final_sig, presig, &adap_pk) == 1);
+            CHECK(memcmp(extracted, adap_sk, 66) == 0);
+        }
     }
     printf("  Roasbeef libp521/v4 packed66 (all 57 vectors: HD, Schnorr, Adaptor, MuSig2 x4) PASSED.\n");
 }
@@ -503,8 +552,47 @@ static void test_silentpayments(const secp521r1_context *ctx) {
     CHECK(secp521r1_silentpayments_recipient_scan_outputs(ctx, fos, &n_found, tx_outs, 2, scan_sk, &bad_ps, &spend_pk, NULL, NULL) == 0);
     bad_ps = ps; bad_ps.data[10] ^= 0x55; /* off-curve point */
     CHECK(secp521r1_silentpayments_recipient_scan_outputs(ctx, fos, &n_found, tx_outs, 2, scan_sk, &bad_ps, &spend_pk, NULL, NULL) == 0);
+    bad_ps = ps; bad_ps.data[137] = 0xff; /* overflowing input hash scalar (>= n) */
+    CHECK(secp521r1_silentpayments_recipient_scan_outputs(ctx, fos, &n_found, tx_outs, 2, scan_sk, &bad_ps, &spend_pk, NULL, NULL) == 0);
+    bad_ps = ps; memset(&bad_ps.data[137], 0, 66); /* zero input hash scalar */
+    CHECK(secp521r1_silentpayments_recipient_scan_outputs(ctx, fos, &n_found, tx_outs, 2, scan_sk, &bad_ps, &spend_pk, NULL, NULL) == 0);
 
-    printf("  Silent Payments (unlabeled + labeled + spend check + tampered summary) PASSED.\n");
+    /* Error path in sender_create_outputs must still restore original recipients order! */
+    {
+        unsigned char bad_sk[66];
+        const unsigned char *bad_sks[1];
+        secp521r1_silentpayments_recipient ra, rb;
+        const secp521r1_silentpayments_recipient *ord_recs[2];
+        memset(bad_sk, 0, 66);
+        bad_sks[0] = bad_sk;
+        ra = r1; ra.index = 0;
+        rb = r0; rb.index = 1;
+        ord_recs[0] = &ra; ord_recs[1] = &rb;
+        CHECK(secp521r1_silentpayments_sender_create_outputs(ctx, outs, ord_recs, 2, outpoint, NULL, 0, bad_sks, 1) == 0);
+        CHECK(ord_recs[0] == &ra && ord_recs[1] == &rb);
+    }
+
+    /* Special x = 0 curve point as Silent Payments spend/scan pubkey */
+    {
+        unsigned char zero66[66];
+        secp521r1_pubkey pk_x0, out_x0;
+        secp521r1_silentpayments_recipient rec_x0;
+        const secp521r1_silentpayments_recipient *recs1[1];
+        secp521r1_pubkey *outs1[1];
+        memset(zero66, 0, sizeof(zero66));
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_x0, zero66, 66) == 1);
+        rec_x0.scan_pubkey = scan_pk;
+        rec_x0.spend_pubkey = pk_x0;
+        rec_x0.index = 0;
+        recs1[0] = &rec_x0;
+        outs1[0] = &out_x0;
+        CHECK(secp521r1_silentpayments_sender_create_outputs(ctx, outs1, recs1, 1, outpoint, kps, 1, sks, 1) == 1);
+        tx_outs[0] = &out_x0;
+        CHECK(secp521r1_silentpayments_recipient_scan_outputs(ctx, fos, &n_found, tx_outs, 1, scan_sk, &ps, &pk_x0, NULL, NULL) == 1);
+        CHECK(n_found == 1 && secp521r1_ec_pubkey_cmp(ctx, &fo0.output, &out_x0) == 0);
+    }
+
+    printf("  Silent Payments (unlabeled + labeled + spend check + x=0 + tampered summary) PASSED.\n");
 }
 
 /* 5. ElligatorSquared (encode/decode/create/xdh + x=0 + top-bits uniformity). */
@@ -528,6 +616,36 @@ static void test_ellsq(const secp521r1_context *ctx) {
     CHECK(secp521r1_ellsq_xdh(ctx, shA, ellA, ellB, skA, 0, secp521r1_ellsq_xdh_hash_function_bip324, NULL) == 1);
     CHECK(secp521r1_ellsq_xdh(ctx, shB, ellA, ellB, skB, 1, secp521r1_ellsq_xdh_hash_function_bip324, NULL) == 1);
     CHECK(memcmp(shA, shB, 32) == 0);
+    /* NULL hashfp defaults to secp521r1_ellsq_xdh_hash_function_bip324 */
+    {
+        unsigned char sh_def[32];
+        CHECK(secp521r1_ellsq_xdh(ctx, sh_def, ellA, ellB, skA, 0, NULL, NULL) == 1);
+        CHECK(memcmp(sh_def, shA, 32) == 0);
+    }
+
+    /* SSWU exceptional inputs: u = 0, u = +1/2 = 2^520, u = -1/2 = 2^520 - 1 (since Z = -4, Z*u^2 = -1) */
+    {
+        unsigned char exc[132];
+        secp521r1_pubkey pk_exc;
+        unsigned char ser66[66];
+        size_t l66 = 66;
+        /* u = 0, v = 0 */
+        memset(exc, 0, sizeof(exc));
+        CHECK(secp521r1_ellsq_decode(ctx, &pk_exc, exc) == 1);
+        CHECK(secp521r1_ec_pubkey_serialize(ctx, ser66, &l66, &pk_exc, SECP521R1_EC_PACKED) == 1);
+        /* u = 1/2 = 2^520 (mod 2^521 - 1) -> byte 0 = 0x01, rest 0 */
+        memset(exc, 0, sizeof(exc));
+        exc[0] = 0x01;
+        CHECK(secp521r1_ellsq_decode(ctx, &pk_exc, exc) == 1);
+        l66 = 66;
+        CHECK(secp521r1_ec_pubkey_serialize(ctx, ser66, &l66, &pk_exc, SECP521R1_EC_PACKED) == 1);
+        /* u = -1/2 = 2^520 - 1 -> byte 0 = 0x00, bytes 1..65 = 0xff */
+        memset(exc, 0, sizeof(exc));
+        memset(exc + 1, 0xff, 65);
+        CHECK(secp521r1_ellsq_decode(ctx, &pk_exc, exc) == 1);
+        l66 = 66;
+        CHECK(secp521r1_ec_pubkey_serialize(ctx, ser66, &l66, &pk_exc, SECP521R1_EC_PACKED) == 1);
+    }
 
     CHECK(secp521r1_ellsq_xdh(ctx, shA, ellA, ellB, skA, 0, secp521r1_ellsq_xdh_hash_function_prefix, pfx) == 1);
     CHECK(secp521r1_ellsq_xdh(ctx, shB, ellA, ellB, skB, 1, secp521r1_ellsq_xdh_hash_function_prefix, pfx) == 1);
@@ -605,6 +723,122 @@ static void test_recovery_and_callbacks(secp521r1_context *ctx) {
     printf("  Recovery, Extrakeys, and illegal-argument callback checks PASSED.\n");
 }
 
+/* 7. Comprehensive negative and boundary API checks. */
+static void test_negative_and_boundary_apis(secp521r1_context *ctx) {
+    unsigned char bad_keys[5][66];
+    unsigned char sk[66], neg_sk[66], zero66[66], msg64[64], out64[64], ser133[133], ser66[66];
+    secp521r1_pubkey pk, pk_neg, pk_out;
+    secp521r1_ecdsa_signature sig;
+    secp521r1_keypair kp;
+    size_t i, outlen;
+
+    /* Exact n = 0x01ffffffffffffffff...a51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409 */
+    memset(bad_keys[0], 0, 66); /* 0 */
+    hex_to_bytes(bad_keys[1],
+        "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "fffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409", 66); /* exact n */
+    memcpy(bad_keys[2], bad_keys[1], 66);
+    bad_keys[2][65] += 1; /* n + 1 */
+    memset(bad_keys[3], 0, 66); bad_keys[3][0] = 0x02; /* 2^521 */
+    memset(bad_keys[4], 0xff, 66); /* 2^528 - 1 */
+
+    memset(msg64, 0x22, sizeof(msg64));
+    memset(zero66, 0, sizeof(zero66));
+    set_small_be66(sk, 0x12345U);
+    CHECK(secp521r1_ec_pubkey_create(ctx, &pk, sk) == 1);
+
+    for (i = 0; i < 5; i++) {
+        unsigned char kcopy[66];
+        memcpy(kcopy, bad_keys[i], 66);
+        CHECK(secp521r1_ec_seckey_verify(ctx, bad_keys[i]) == 0);
+        CHECK(secp521r1_ec_pubkey_create(ctx, &pk_out, bad_keys[i]) == 0);
+        CHECK(secp521r1_ec_seckey_negate(ctx, kcopy) == 0);
+        CHECK(secp521r1_ecdsa_sign(ctx, &sig, msg64, bad_keys[i], NULL, NULL) == 0);
+        CHECK(secp521r1_ecdh(ctx, out64, &pk, bad_keys[i], NULL, NULL) == 0);
+        CHECK(secp521r1_keypair_create(ctx, &kp, bad_keys[i]) == 0);
+    }
+
+    /* Tweak boundary checks: tweak == 0 (add no-op / mul fails), tweak >= n (fails), tweak == -sk (add fails) */
+    memcpy(neg_sk, sk, 66);
+    CHECK(secp521r1_ec_seckey_negate(ctx, neg_sk) == 1);
+    {
+        unsigned char ktmp[66];
+        secp521r1_pubkey ptmp = pk;
+        memcpy(ktmp, sk, 66);
+        CHECK(secp521r1_ec_seckey_tweak_add(ctx, ktmp, zero66) == 1 && memcmp(ktmp, sk, 66) == 0);
+        CHECK(secp521r1_ec_pubkey_tweak_add(ctx, &ptmp, zero66) == 1 && secp521r1_ec_pubkey_cmp(ctx, &ptmp, &pk) == 0);
+        CHECK(secp521r1_ec_seckey_tweak_mul(ctx, ktmp, zero66) == 0);
+        CHECK(secp521r1_ec_pubkey_tweak_mul(ctx, &ptmp, zero66) == 0);
+
+        memcpy(ktmp, sk, 66);
+        ptmp = pk;
+        CHECK(secp521r1_ec_seckey_tweak_add(ctx, ktmp, bad_keys[1]) == 0);
+        CHECK(secp521r1_ec_pubkey_tweak_add(ctx, &ptmp, bad_keys[1]) == 0);
+
+        memcpy(ktmp, sk, 66);
+        ptmp = pk;
+        CHECK(secp521r1_ec_seckey_tweak_add(ctx, ktmp, neg_sk) == 0);
+        CHECK(secp521r1_ec_pubkey_tweak_add(ctx, &ptmp, neg_sk) == 0);
+    }
+
+    /* ec_pubkey_combine(P, -P) == O must fail; ec_pubkey_sort(n=0/1) must succeed. */
+    pk_neg = pk;
+    CHECK(secp521r1_ec_pubkey_negate(ctx, &pk_neg) == 1);
+    {
+        const secp521r1_pubkey *pair[2];
+        pair[0] = &pk; pair[1] = &pk_neg;
+        CHECK(secp521r1_ec_pubkey_combine(ctx, &pk_out, pair, 2) == 0);
+        CHECK(secp521r1_ec_pubkey_sort(ctx, pair, 0) == 1);
+        CHECK(secp521r1_ec_pubkey_sort(ctx, pair, 1) == 1);
+        CHECK(secp521r1_ec_pubkey_sort(ctx, pair, 2) == 1);
+        CHECK(secp521r1_ec_pubkey_cmp(ctx, pair[0], pair[1]) <= 0);
+    }
+
+    /* Malformed packed66 / SEC1 / hybrid encodings and undersized buffers */
+    outlen = 66;
+    CHECK(secp521r1_ec_pubkey_serialize(ctx, ser66, &outlen, &pk, SECP521R1_EC_PACKED) == 1);
+    /* Nonzero reserved bits 6..1 in packed66 MUST be rejected! */
+    for (i = 1; i <= 6; i++) {
+        unsigned char bad66[66];
+        memcpy(bad66, ser66, 66);
+        bad66[0] |= (unsigned char)(1U << i);
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, bad66, 66) == 0);
+    }
+    /* Hybrid SEC1 with wrong parity byte MUST be rejected, correct parity accepted */
+    outlen = 133;
+    CHECK(secp521r1_ec_pubkey_serialize(ctx, ser133, &outlen, &pk, SECP521R1_EC_UNCOMPRESSED) == 1);
+    {
+        int y_odd = ser133[132] & 1;
+        ser133[0] = (unsigned char)(y_odd ? 0x07 : 0x06);
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, ser133, 133) == 1);
+        ser133[0] = (unsigned char)(y_odd ? 0x06 : 0x07);
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, ser133, 133) == 0);
+        ser133[0] = 0x05;
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, ser133, 133) == 0);
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, ser133, 65) == 0);
+        CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_out, ser133, 68) == 0);
+    }
+    /* Undersized DER serialize buffer returns 0 */
+    CHECK(secp521r1_ecdsa_sign(ctx, &sig, msg64, sk, NULL, NULL) == 1);
+    {
+        unsigned char der_small[10];
+        size_t derlen = sizeof(der_small);
+        CHECK(secp521r1_ecdsa_signature_serialize_der(ctx, der_small, &derlen, &sig) == 0);
+        /* Query-only ecdsa_signature_normalize(sigout == NULL) */
+        CHECK(secp521r1_ecdsa_signature_normalize(ctx, NULL, &sig) == 0);
+    }
+
+    /* tagged_shake256 with NULL/zero-length optional buffers */
+    {
+        unsigned char out16[16];
+        CHECK(secp521r1_tagged_shake256(ctx, NULL, 0, NULL, 0, NULL, 0) == 1);
+        CHECK(secp521r1_tagged_shake256(ctx, out16, 16, NULL, 0, NULL, 0) == 1);
+        CHECK(secp521r1_tagged_shake256(ctx, out16, 16, (const unsigned char *)"t", 1, NULL, 0) == 1);
+    }
+
+    printf("  Negative and boundary API checks PASSED.\n");
+}
+
 int main(void) {
     secp521r1_context *ctx;
     unsigned char seed32[32];
@@ -622,6 +856,7 @@ int main(void) {
     test_silentpayments(ctx);
     test_ellsq(ctx);
     test_recovery_and_callbacks(ctx);
+    test_negative_and_boundary_apis(ctx);
 
     secp521r1_context_destroy(ctx);
     printf("ALL COMPREHENSIVE LIBSECP521R1 VERIFICATION TESTS PASSED.\n");

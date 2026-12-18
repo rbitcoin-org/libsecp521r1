@@ -11,10 +11,9 @@ Protocols implemented (matching Roasbeef/libp521 draft 4 packed.md):
 - 67-byte compressed & 133-byte uncompressed SEC 1 point encodings
 - FIPS 202 SHAKE256 framed domain separation ("libp521/v4" / "SHAKE256")
 - 66-byte wide scalar reduction mod n (total variation distance ~2^-262.49)
-- Packed Schnorr signatures + Adaptor signatures + batch verification
+- Packed Schnorr signatures + Adaptor signatures
 - MuSig2 (known-roster, preprocessed, early-reserved nonces + additive tweaks)
-- BIP32-style P-521 HD derivation (hd/master, hd/hardened, hd/normal, hd/id)
-- Packed-point Silent Payments (sp/inputs, sp/shared_secret, sp/label)
+- BIP32-style P-521 HD derivation (hd/master, hd/hardened, hd/normal)
 - ElligatorSquared (RFC 9380 Simplified SWU for P-521, 132-byte uniform codec)
 """
 
@@ -308,6 +307,7 @@ def hd_child_priv(d: int, cc: bytes, index: int) -> Tuple[int, bytes]:
     else:
         pk_enc = encode_packed(point_mul(G, d))
         t, new_cc = hd_split("hd/normal", [cc, pk_enc, struct.pack(">I", index)])
+    assert t != 0
     child_d = (d + t) % N
     assert child_d != 0
     return child_d, new_cc
@@ -317,6 +317,7 @@ def hd_child_pub(pt: Point, cc: bytes, index: int) -> Tuple[Point, bytes]:
     assert index < (1 << 31)
     pk_enc = encode_packed(pt)
     t, new_cc = hd_split("hd/normal", [cc, pk_enc, struct.pack(">I", index)])
+    assert t != 0
     child_pt = point_add(pt, point_mul(G, t))
     assert child_pt is not None
     return child_pt, new_cc
@@ -354,12 +355,17 @@ def swu_map(u: int) -> Tuple[int, int]:
     return (x, y)
 
 
-def ellsq_decode(enc132: bytes) -> Point:
-    """Decode a 132-byte ElligatorSquared encoding: swu_map(u1 mod p) + swu_map(u2 mod p)."""
+def ellsq_decode(enc132: bytes) -> Tuple[int, int]:
+    """Decode a 132-byte ElligatorSquared encoding: swu_map(u1 mod p) + swu_map(u2 mod p).
+
+    Matches C implementation: if the two SWU points sum to infinity, maps to G so
+    decoding is total over all 132-byte inputs.
+    """
     assert len(enc132) == 2 * SIZE
     u1 = int_from_be(enc132[:SIZE]) % P
     u2 = int_from_be(enc132[SIZE:]) % P
-    return point_add(swu_map(u1), swu_map(u2))
+    pt = point_add(swu_map(u1), swu_map(u2))
+    return G if pt is None else pt
 
 
 # ---- Self-check against SEC 2 + Roasbeef packed66 vectors ------------------
@@ -380,6 +386,9 @@ def check_all() -> None:
     g_exc = (pow(x_exc, 3, P) + A * x_exc + B) % P
     assert pow(g_exc, (P - 1) // 2, P) == 1
     assert is_on_curve(swu_map(0)) and is_on_curve(swu_map(1)) and is_on_curve(swu_map(P - 1))
+    # Also check exceptional SSWU inputs u = +/-1/2 mod p (where Z * u^2 = -1, tv2 = 0).
+    inv2 = (P + 1) // 2
+    assert is_on_curve(swu_map(inv2)) and is_on_curve(swu_map(P - inv2))
 
     # 2. Cross-check Roasbeef libp521/v4 packed66 vectors if present
     vec_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vectors", "roasbeef_packed66")
