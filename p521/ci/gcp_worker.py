@@ -319,7 +319,7 @@ def load_ci_jobs(ci_yml_path, arch_filter="x86_64", include_sage=True,
                 "python3 tools/gen_curve.py; "
                 "python3 tools/gen_exhaustive_groups.py; "
                 "python3 tools/gen_testdata.py; "
-                "python3 tools/gen_moduledata.py; "
+                "python3 tools/gen_schnorr_vectors.py; "
                 "python3 tools/gen_wycheproof.py; "
                 "python3 tools/check_headers.py; "
                 "python3 tools/check_upstream_sync.py; "

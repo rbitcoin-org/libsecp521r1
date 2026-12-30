@@ -29,7 +29,7 @@ echo "=== [4/7] Re-running Python generators and checking git status/diff ==="
 python3 p521/tools/gen_curve.py
 python3 p521/tools/gen_testdata.py
 python3 p521/tools/gen_wycheproof.py
-python3 p521/tools/gen_moduledata.py
+python3 p521/tools/gen_schnorr_vectors.py
 python3 p521/tools/gen_exhaustive_groups.py
 
 if [ -n "$(git status --porcelain -- p521/src/curves p521/src/testdata)" ]; then

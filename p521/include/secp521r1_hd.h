@@ -9,7 +9,8 @@
 extern "C" {
 #endif
 
-/* Roasbeef libp521/v4 HD Key Derivation (64-byte chaincode, 146-byte extended key encoding). */
+/* BIP32-style P-521 HD Key Derivation (64-byte chaincode, 146-byte extended key encoding,
+ * typed packed66 public keys 0x08..0x0B, codec byte 0x02). */
 #define SECP521R1_HD_CHAINCODE_BYTES 64
 #define SECP521R1_HD_KEY_ID_BYTES    32
 #define SECP521R1_HD_EXTKEY_BYTES   146
@@ -56,7 +57,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_hd_derive_pub(
     uint32_t index
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-/* Compute the 32-byte libp521/v4 key identifier D(32, "hd/id", packed66(pk)). */
+/* Compute the 32-byte key identifier D(32, "hd/id", packed66(pk)) (0x08..0x0B). */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_hd_key_id(
     const secp521r1_context *ctx,
     unsigned char *out32,
@@ -77,7 +78,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_hd_xpub_pubkey(
     const secp521r1_hd_xpub *xpub
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3);
 
-/* Serialize / parse canonical 146-byte libp521/v4 extended keys. */
+/* Serialize / parse canonical 146-byte extended keys (magic "P521", v0x04, codec 0x02). */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_hd_xpriv_serialize(
     const secp521r1_context *ctx,
     unsigned char *out146,

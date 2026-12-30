@@ -9,9 +9,15 @@
 extern "C" {
 #endif
 
-/* Roasbeef libp521/v4 packed66 MuSig2 (full (x, y) points, zero x-only parity negation,
- * SHAKE256 framed domain separation, supports bound / preprocessed / early-reserved nonces,
- * additive key tweaks, and optional adaptor point). */
+/* bip-schnorr-secp521r1 MuSig2 (full (x, y) points in 0x08..0x0B packed66 format,
+ * zero x-only parity negation, 131-byte 131-byte Schnorr output signatures, SHAKE256
+ * framed session separation, tagged SHA-256 256-bit challenge). Supports
+ * bound / preprocessed / early-reserved nonces, additive key tweaks, and
+ * optional adaptor point.
+ *
+ * NOTE (draft BIP security caveat): Formal MuSig2 security proofs assume a
+ * full-group challenge hash. The bip-schnorr-secp521r1 256-bit challenge has no known
+ * concrete attack, but the adapted proof for secp521r1 MuSig2 remains open. */
 
 #define SECP521R1_MUSIG_PUBNONCE_BYTES   132
 #define SECP521R1_MUSIG_AGGNONCE_BYTES   132
@@ -215,7 +221,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sig_verif
     const secp521r1_musig_session *session
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(3) SECP521R1_ARG_NONNULL(4) SECP521R1_ARG_NONNULL(5) SECP521R1_ARG_NONNULL(6);
 
-/* Aggregate partial signatures into a 132-byte libp521/v4 Schnorr (or adaptor pre-) signature.
+/* Aggregate partial signatures into a 131-byte Schnorr (or adaptor pre-) signature.
  *
  * IMPORTANT: Returning 1 means ONLY that parsing and scalar addition succeeded;
  * it does NOT imply that the resulting signature is valid! Callers MUST verify
@@ -224,7 +230,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sig_verif
  * secp521r1_schnorrsig_verify / secp521r1_adaptor_preverify. */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_musig_partial_sig_agg(
     const secp521r1_context *ctx,
-    unsigned char *sig132,
+    unsigned char *sig131,
     const secp521r1_musig_session *session,
     const secp521r1_musig_partial_sig *const *partial_sigs,
     size_t n_sigs

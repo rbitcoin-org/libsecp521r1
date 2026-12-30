@@ -338,6 +338,8 @@ int main(void) {
         p521_gej p0j, sum, dbl, c2;
         p521_scalar two;
         memset(z66, 0, sizeof(z66));
+        CHECK(p521_eckey_pubkey_parse_packed(&p0, z66) == 0);
+        z66[0] = 0x08U;
         CHECK(p521_eckey_pubkey_parse_packed(&p0, z66) == 1);
         CHECK(p521_fe_is_zero(&p0.x));
         CHECK(p521_ge_is_valid_var(&p0));
@@ -349,6 +351,65 @@ int main(void) {
         p521_scalar_set_int(&two, 2);
         p521_ecmult_const(&c2, &p0, &two);
         CHECK(p521_gej_eq_var(&dbl, &c2));
+    }
+
+    /* Differential test: p521_ecmult_short_a vs p521_ecmult across boundary
+     * scalars na < 2^261, ng in {0, 1, 2^261-1, 2^261, 2^261+1, n-1}, a = +-G,
+     * and exact cancellation to infinity. */
+    {
+        static const unsigned char na_hex[4][66] = {
+            { 0 }, /* 0 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 }, /* 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff }, /* 2^256 - 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0x1f,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff }  /* 2^261 - 1 */
+        };
+        static const unsigned char ng_hex[6][66] = {
+            { 0 }, /* 0 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 }, /* 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0x1f,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff }, /* 2^261 - 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0x20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 }, /* 2^261 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0x20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 }, /* 2^261 + 1 */
+            { 0x01,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xfa,0x51,0x86,0x87,0x83,0xbf,0x2f,0x96,0x6b,0x7f,0xcc,0x01,0x48,0xf7,0x09,
+              0xa5,0xd0,0x3b,0xb5,0xc9,0xb8,0x89,0x9c,0x47,0xae,0xbb,0x6f,0xb7,0x1e,0x91,0x38,0x64,0x08 } /* n - 1 */
+        };
+        p521_ge g = p521_ge_const_g;
+        p521_ge neg_g;
+        p521_gej base_j, got_j, ref_j;
+        p521_scalar na, ng;
+        int ia, ig, sgn, ov;
+        p521_ge_neg(&neg_g, &g);
+        for (sgn = 0; sgn < 2; sgn++) {
+            const p521_ge *pt = sgn ? &neg_g : &g;
+            p521_gej_set_ge(&base_j, pt);
+            for (ia = 0; ia < 4; ia++) {
+                p521_scalar_set_b66(&na, na_hex[ia], &ov);
+                CHECK(!ov);
+                for (ig = 0; ig < 6; ig++) {
+                    p521_scalar_set_b66(&ng, ng_hex[ig], &ov);
+                    CHECK(!ov);
+                    p521_ecmult_short_a(&got_j, pt, &na, &ng);
+                    p521_ecmult(&ref_j, &base_j, &na, &ng);
+                    CHECK(p521_gej_eq_var(&got_j, &ref_j));
+                }
+            }
+        }
+        /* Exact cancellation to infinity: (2^261 - 1)*(-G) + (2^261 - 1)*G == O. */
+        p521_scalar_set_b66(&na, na_hex[3], &ov);
+        CHECK(!ov);
+        p521_ecmult_short_a(&got_j, &neg_g, &na, &na);
+        CHECK(p521_gej_is_infinity(&got_j));
     }
 
     test_ecmult_multi_scratch(ctx);

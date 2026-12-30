@@ -18,7 +18,7 @@ void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int r
 void bench_verify_p521_ecdsa(struct verify_bench_result *out, int iters, int rounds);
 
 void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int rounds) {
-    static unsigned char pk[COUNT][66], sig[COUNT][132], msg[COUNT][32];
+    static unsigned char pk[COUNT][66], sig[COUNT][131], msg[COUNT][32];
     static secp521r1_pubkey keys[COUNT];
     secp521r1_context *ctx = secp521r1_context_create(SECP521R1_CONTEXT_NONE);
     int i, j, k, sink = 0;
@@ -26,7 +26,7 @@ void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int r
     secp521r1_selftest();
     out->ok = 1;
     for (i = 0; i < COUNT; i++) {
-        unsigned char sk[66], aux[32], bad[132];
+        unsigned char sk[66], aux[32], bad[131];
         secp521r1_keypair kp;
         secp521r1_pubkey p;
         size_t outlen = 66;
@@ -45,8 +45,8 @@ void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int r
             !secp521r1_schnorrsig_verify(secp521r1_context_static, sig[i], msg[i], 32, &keys[i])) {
             out->ok = 0;
         }
-        memcpy(bad, sig[i], 132);
-        bad[131] ^= 1;
+        memcpy(bad, sig[i], 131);
+        bad[130] ^= 1;
         if (secp521r1_schnorrsig_verify(secp521r1_context_static, bad, msg[i], 32, &keys[i])) {
             out->ok = 0;
         }

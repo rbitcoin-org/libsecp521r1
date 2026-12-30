@@ -17,6 +17,8 @@ include graph verified by `check_upstream_sync.py`):
 |---|---|
 | `src/assumptions.h` | `c87c74c9cf29e0708b29fd649cf1f818e436b625` |
 | `src/checkmem.h` | `88c65c8ebf7d3cdf8dd62a9bee5802de47829a49` |
+| `src/hash.h` | `348e05efaabf3955b595b9b5dea54fb5c0faf8c8` |
+| `src/hash_impl.h` | `0ec843bba566cd1a0e64da2da0c5a71c7f935dab` |
 | `src/hsort.h` | `d54995caadf0c46db79922313f999b316817b4b0` |
 | `src/hsort_impl.h` | `1c674ff1c432735d1f80adcdbad4b692e72b795b` |
 | `src/int128.h` | `5355fbfae0fcca1634f184a7cbf3fcdcb0798ab3` |
