@@ -251,26 +251,54 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
         }
     }
 
-    p521_gej_set_infinity(r);
-    for (i = bits - 1; i >= 0; i--) {
-        int n;
-        p521_gej_double_var(r, r, NULL);
-        if (i < bits_na && (n = wnaf_na[i])) {
-            p521_ecmult_table_get_ge(&tmpa, pre_a, n, WINDOW_A);
-            p521_gej_add_ge_var(r, r, &tmpa, NULL);
+    {
+        int pending_dbl = 0;
+        p521_gej_set_infinity(r);
+        for (i = bits - 1; i >= 0; i--) {
+            int n_a = (i < bits_na) ? wnaf_na[i] : 0;
+            int n_g0 = (use_split_g && i < bits_ng0) ? wnaf_ng0[i] : 0;
+            int n_g1 = (use_split_g && i < bits_ng1) ? wnaf_ng1[i] : 0;
+            int n_g = (!use_split_g && i < bits_ng) ? wnaf_ng[i] : 0;
+            pending_dbl++;
+            if (n_a || n_g0 || n_g1 || n_g) {
+                if (!r->infinity) {
+                    if (pending_dbl >= 3) {
+                        p521_gej_tangent_double_n(r, pending_dbl);
+                    } else {
+                        while (pending_dbl > 0) {
+                            p521_gej_double_var(r, r, NULL);
+                            pending_dbl--;
+                        }
+                    }
+                }
+                pending_dbl = 0;
+                if (n_a) {
+                    p521_ecmult_table_get_ge(&tmpa, pre_a, n_a, WINDOW_A);
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
+                if (n_g0) {
+                    p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g0, wg);
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
+                if (n_g1) {
+                    p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n_g1, wg);
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
+                if (n_g) {
+                    p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g, wg);
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
+            }
         }
-        if (use_split_g) {
-            if (i < bits_ng0 && (n = wnaf_ng0[i])) {
-                p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n, wg);
-                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+        if (!r->infinity && pending_dbl > 0) {
+            if (pending_dbl >= 3) {
+                p521_gej_tangent_double_n(r, pending_dbl);
+            } else {
+                while (pending_dbl > 0) {
+                    p521_gej_double_var(r, r, NULL);
+                    pending_dbl--;
+                }
             }
-            if (i < bits_ng1 && (n = wnaf_ng1[i])) {
-                p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n, wg);
-                p521_gej_add_ge_var(r, r, &tmpa, NULL);
-            }
-        } else if (i < bits_ng && (n = wnaf_ng[i])) {
-            p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n, wg);
-            p521_gej_add_ge_var(r, r, &tmpa, NULL);
         }
     }
 }
