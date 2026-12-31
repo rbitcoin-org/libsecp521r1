@@ -406,6 +406,210 @@ int secp521r1_schnorrsig_verify(const secp521r1_context *ctx, const unsigned cha
     return p521_fe_is_odd(&ry) == y_r_odd;
 }
 
+typedef struct {
+    const secp521r1_context *ctx;
+    const unsigned char * const *sigs131;
+    const unsigned char * const *msgs;
+    const size_t *msglens;
+    const secp521r1_pubkey * const *pubkeys;
+    unsigned char seed32[32];
+    unsigned char blk64[64];
+    uint32_t cached_ctr;
+    int has_blk;
+    p521_scalar next_sc;
+    p521_ge next_pt;
+} p521_schnorrsig_batch_data;
+
+static void p521_schnorrsig_batch_randomizer(p521_scalar *a, p521_schnorrsig_batch_data *d, size_t i) {
+    static const unsigned char zero12[12] = { 0 };
+    unsigned char buf[66];
+    uint32_t ctr;
+    size_t lane;
+
+    if (i == 0) {
+        p521_scalar_set_int(a, 1);
+        return;
+    }
+    ctr = (uint32_t)((i - 1) >> 2);
+    lane = ((i - 1) & 3U) * 16U;
+    if (!d->has_blk || d->cached_ctr != ctr) {
+        p521_chacha20_block(d->blk64, d->seed32, ctr, zero12);
+        d->cached_ctr = ctr;
+        d->has_blk = 1;
+    }
+    memset(buf, 0, 50);
+    memcpy(buf + 50, d->blk64 + lane, 16);
+#ifdef EXHAUSTIVE_TEST_ORDER
+    p521_scalar_set_b66_wide(a, buf);
+#else
+    {
+        int ov = 0;
+        p521_scalar_set_b66(a, buf, &ov);
+        VERIFY_CHECK(!ov);
+    }
+#endif
+}
+
+static int p521_schnorrsig_batch_cb(p521_scalar *sc, p521_ge *pt, size_t idx, void *data) {
+    p521_schnorrsig_batch_data *d = (p521_schnorrsig_batch_data *)data;
+    size_t i = idx >> 1;
+
+    if ((idx & 1U) == 0) {
+        unsigned char r_enc[66], pk_enc[66];
+        p521_fe rx;
+        int y_r_odd = 0;
+        p521_scalar s_unused, e, a, ae;
+        p521_ge R, P;
+
+        if (!p521_schnorr_unpack_sig_fields(r_enc, &rx, &y_r_odd, &s_unused, d->sigs131[i])) {
+            return 0;
+        }
+        if (!p521_eckey_pubkey_parse_packed(&R, r_enc)) {
+            return 0;
+        }
+        if (!secp521r1_pubkey_load(d->ctx, &P, d->pubkeys[i])) {
+            return 0;
+        }
+        if (!p521_eckey_pubkey_serialize_packed(&P, pk_enc)) {
+            return 0;
+        }
+
+        p521_schnorr_challenge(&d->ctx->hash_ctx, &e, r_enc, pk_enc, d->msgs[i], d->msglens[i]);
+        p521_schnorrsig_batch_randomizer(&a, d, i);
+        p521_scalar_mul(&ae, &a, &e);
+
+        /* Negate points (-R_i, -P_i) so scalars +a_i (<= 128-bit) and
+         * +(a_i * e_i) (<= 384-bit) stay short instead of flipping to 521 bits. */
+        p521_ge_neg(pt, &R);
+        *sc = a;
+        p521_ge_neg(&d->next_pt, &P);
+        d->next_sc = ae;
+        return 1;
+    }
+
+    *sc = d->next_sc;
+    *pt = d->next_pt;
+    return 1;
+}
+
+int secp521r1_schnorrsig_verify_batch(
+    const secp521r1_context *ctx,
+    secp521r1_scratch_space *scratch,
+    const unsigned char * const *sigs131,
+    const unsigned char * const *msgs,
+    const size_t *msglens,
+    const secp521r1_pubkey * const *pubkeys,
+    size_t n_sigs
+) {
+    p521_schnorrsig_batch_data d;
+    secp256k1_sha256 sha;
+    p521_scalar s_acc;
+    p521_gej acc;
+    size_t i;
+
+    VERIFY_CHECK(ctx != NULL);
+    if (n_sigs == 0) {
+        return 1;
+    }
+    ARG_CHECK(sigs131 != NULL);
+    ARG_CHECK(msgs != NULL);
+    ARG_CHECK(msglens != NULL);
+    ARG_CHECK(pubkeys != NULL);
+    if (n_sigs == 1) {
+        ARG_CHECK(sigs131[0] != NULL);
+        ARG_CHECK(pubkeys[0] != NULL);
+        ARG_CHECK(msgs[0] != NULL || msglens[0] == 0);
+        return secp521r1_schnorrsig_verify(ctx, sigs131[0], msgs[0], msglens[0], pubkeys[0]);
+    }
+    for (i = 0; i < n_sigs; i++) {
+        ARG_CHECK(sigs131[i] != NULL);
+        ARG_CHECK(pubkeys[i] != NULL);
+        ARG_CHECK(msgs[i] != NULL || msglens[i] == 0);
+    }
+
+    if (n_sigs > ((size_t)-1) / 2) {
+        return 0;
+    }
+#if SIZE_MAX > 0xffffffffUL
+    if ((n_sigs - 1) > ((size_t)0xffffffffUL << 2) + 3U) {
+        return 0;
+    }
+#endif
+    if (scratch == NULL || p521_strauss_max_points(&ctx->error_callback, scratch) < 4) {
+        for (i = 0; i < n_sigs; i++) {
+            if (!secp521r1_schnorrsig_verify(ctx, sigs131[i], msgs[i], msglens[i], pubkeys[i])) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+
+    /* Pass 1: SHA-256 transcript seed over pk_i || sig_i || be64(len(m_i)) || m_i. */
+    secp256k1_sha256_initialize(&sha);
+    for (i = 0; i < n_sigs; i++) {
+        p521_ge P;
+        unsigned char pk_enc[66], len_be[8];
+        if (!secp521r1_pubkey_load(ctx, &P, pubkeys[i]) ||
+            !p521_eckey_pubkey_serialize_packed(&P, pk_enc)) {
+            return 0;
+        }
+        secp256k1_write_be64(len_be, (uint64_t)msglens[i]);
+        secp256k1_sha256_write(&ctx->hash_ctx, &sha, pk_enc, 66);
+        secp256k1_sha256_write(&ctx->hash_ctx, &sha, sigs131[i], 131);
+        secp256k1_sha256_write(&ctx->hash_ctx, &sha, len_be, 8);
+        if (msglens[i] > 0) {
+            secp256k1_sha256_write(&ctx->hash_ctx, &sha, msgs[i], msglens[i]);
+        }
+    }
+    secp256k1_sha256_finalize(&ctx->hash_ctx, &sha, d.seed32);
+    secp256k1_sha256_clear(&sha);
+
+    d.ctx = ctx;
+    d.sigs131 = sigs131;
+    d.msgs = msgs;
+    d.msglens = msglens;
+    d.pubkeys = pubkeys;
+    d.cached_ctr = 0;
+    d.has_blk = 0;
+
+    /* Pass 2: validate headers & s_i < n and accumulate s_acc = s_0 + sum a_i * s_i. */
+    p521_scalar_set_int(&s_acc, 0);
+    for (i = 0; i < n_sigs; i++) {
+        unsigned char s_buf[66];
+        p521_scalar s_i, a_i, term;
+        int overflow = 0;
+
+        if ((sigs131[i][0] & 0xf8U) != 0x18U) {
+            return 0;
+        }
+        memset(s_buf, 0, sizeof(s_buf));
+        s_buf[0] = (unsigned char)((sigs131[i][0] >> 2) & 0x01U);
+        memcpy(s_buf + 1, sigs131[i] + 66, 65);
+        p521_scalar_set_b66(&s_i, s_buf, &overflow);
+        if (overflow) {
+            return 0;
+        }
+        if (i == 0) {
+            s_acc = s_i;
+        } else {
+            p521_schnorrsig_batch_randomizer(&a_i, &d, i);
+            p521_scalar_mul(&term, &a_i, &s_i);
+            p521_scalar_add(&s_acc, &s_acc, &term);
+        }
+    }
+
+    /* Reset block cache so Pass 3 streams cleanly from ctr = 0. */
+    d.cached_ctr = 0;
+    d.has_blk = 0;
+
+    /* Pass 3: s_acc * G - sum a_i * R_i - sum (a_i * e_i) * P_i == O. */
+    if (!p521_ecmult_multi_var(&ctx->error_callback, scratch, &acc, &s_acc,
+                               p521_schnorrsig_batch_cb, &d, 2 * n_sigs)) {
+        return 0;
+    }
+    return p521_gej_is_infinity(&acc);
+}
+
 int secp521r1_adaptor_presign(const secp521r1_context *ctx, unsigned char *presig131, const unsigned char *msg, size_t msglen, const secp521r1_keypair *keypair, const secp521r1_pubkey *adaptor_point, const unsigned char *aux_rand32) {
     p521_scalar sk, k, e, z;
     p521_ge pk, T, R;

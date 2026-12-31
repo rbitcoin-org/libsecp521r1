@@ -91,6 +91,33 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify(
     const secp521r1_pubkey *pubkey
 ) SECP521R1_ARG_NONNULL(1) SECP521R1_ARG_NONNULL(2) SECP521R1_ARG_NONNULL(5);
 
+/* Batch-verify n_sigs 131-byte Schnorr signatures per the bip-schnorr-secp521r1
+ * BatchVerify construction (SHA-256 transcript seed + RFC 8439 ChaCha20
+ * 128-bit randomizers in 0..2^128-1, split-G Strauss multi-scalar
+ * multiplication with short scalars +a_i and +(a_i * e_i) on negated points
+ * -R_i and -P_i).
+ *
+ * Security note: Batch acceptance is probabilistic — an invalid batch is
+ * accepted with probability at most 2^-128 (including the 2^-128 case a_i == 0,
+ * where header/s-range/R-on-curve checks still run). Because the seed is
+ * deterministic, offline seed grinding has ~2^128 cost (matching
+ * bip-schnorr-secp521r1's 128-bit classical target).
+ *
+ * Arrays sigs131/msgs/msglens/pubkeys may be NULL only when n_sigs == 0;
+ * msgs[i] may be NULL only when msglens[i] == 0.
+ *
+ * Returns: 1 if verification succeeds (n_sigs == 0 returns 1), 0 otherwise.
+ * If scratch is NULL or too small, falls back cleanly to individual verification. */
+SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify_batch(
+    const secp521r1_context *ctx,
+    secp521r1_scratch_space *scratch,
+    const unsigned char * const *sigs131,
+    const unsigned char * const *msgs,
+    const size_t *msglens,
+    const secp521r1_pubkey * const *pubkeys,
+    size_t n_sigs
+) SECP521R1_ARG_NONNULL(1);
+
 /* Create a 131-byte Schnorr adaptor pre-signature encrypted under adaptor_point T. */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_adaptor_presign(
     const secp521r1_context *ctx,

@@ -702,10 +702,25 @@ static size_t p521_strauss_max_points(const secp256k1_callback *error_callback, 
     return max_pts;
 }
 
-/* Scratch-allocated batch Strauss multi-scalar multiplication (< 1 KB own frame).
- * Evaluates a single chunk of `chunk` points starting at callback index `offset`. */
-static int p521_ecmult_strauss_batch(const secp256k1_callback *error_callback, secp256k1_scratch *scratch,
-                                     p521_gej *r, p521_ecmult_multi_callback cb, void *cbdata,
+SECP256K1_INLINE static void p521_ecmult_flush_dbl(p521_gej *r, int *pending_dbl) {
+    if (*pending_dbl >= 3) {
+        p521_gej_tangent_double_n(r, *pending_dbl);
+        *pending_dbl = 0;
+    } else {
+        while (*pending_dbl > 0) {
+            p521_gej_double_var(r, r, NULL);
+            (*pending_dbl)--;
+        }
+    }
+}
+
+/* Scratch-allocated batch Strauss multi-scalar multiplication (~1.6-1.7 KB own frame,
+ * well under the 5120 B embedded stack gate). Evaluates a single chunk of `chunk` points
+ * starting at callback index `offset`, optionally folding `inp_g_sc * G` (split via
+ * p521_pre_g / p521_pre_g_261) into the same doubling loop with tangent-coordinate
+ * repeated doubling. */
+static P521_NOINLINE int p521_ecmult_strauss_batch(const secp256k1_callback *error_callback, secp256k1_scratch *scratch,
+                                     p521_gej *r, const p521_scalar *inp_g_sc, p521_ecmult_multi_callback cb, void *cbdata,
                                      size_t offset, size_t chunk) {
     size_t cp;
     p521_ge *pre;
@@ -715,6 +730,13 @@ static int p521_ecmult_strauss_batch(const secp256k1_callback *error_callback, s
     size_t *active_idx;
     size_t k, count = 0;
     int max_bits = 0, bit;
+#ifndef EXHAUSTIVE_TEST_ORDER
+    p521_wnaf_g_t wnaf_g0[P521_WNAF_HALF_LEN];
+    p521_wnaf_g_t wnaf_g1[P521_WNAF_HALF_LEN];
+    int bits_g0 = 0, bits_g1 = 0;
+#else
+    (void)inp_g_sc;
+#endif
 
     if (scratch == NULL) {
         return 0;
@@ -766,6 +788,17 @@ static int p521_ecmult_strauss_batch(const secp256k1_callback *error_callback, s
         }
     }
 
+#ifndef EXHAUSTIVE_TEST_ORDER
+    if (inp_g_sc != NULL && !p521_scalar_is_zero(inp_g_sc)) {
+        p521_scalar g0, g1;
+        p521_scalar_split_g(&g0, &g1, inp_g_sc);
+        bits_g0 = p521_ecmult_wnaf_g(wnaf_g0, P521_WNAF_HALF_LEN, &g0, WINDOW_G);
+        bits_g1 = p521_ecmult_wnaf_g(wnaf_g1, P521_WNAF_HALF_LEN, &g1, WINDOW_G);
+        if (bits_g0 > max_bits) max_bits = bits_g0;
+        if (bits_g1 > max_bits) max_bits = bits_g1;
+    }
+#endif
+
     /* Batch invert all active zs[k] with Montgomery's trick (1 fe_inv_var per chunk). */
     if (count > 0) {
         p521_fe u;
@@ -786,20 +819,37 @@ static int p521_ecmult_strauss_batch(const secp256k1_callback *error_callback, s
     p521_gej_set_infinity(r);
     if (max_bits > 0) {
         p521_ge tmpa;
+        int pending_dbl = 0;
         for (bit = max_bits - 1; bit >= 0; bit--) {
             size_t m;
-            p521_gej_double_var(r, r, NULL);
+            if (!r->infinity) {
+                pending_dbl++;
+            }
             for (m = 0; m < count; m++) {
                 size_t idx = active_idx[m];
                 if (bit < wbits[idx]) {
                     int w = (int)wnafs[idx * (size_t)P521_WNAF_LEN + (size_t)bit];
                     if (w != 0) {
+                        p521_ecmult_flush_dbl(r, &pending_dbl);
                         p521_ecmult_table_get_ge(&tmpa, pre + idx * (size_t)ECMULT_TABLE_SIZE_A, w, WINDOW_A);
                         p521_gej_add_ge_var(r, r, &tmpa, NULL);
                     }
                 }
             }
+#ifndef EXHAUSTIVE_TEST_ORDER
+            if (bit < bits_g0 && wnaf_g0[bit] != 0) {
+                p521_ecmult_flush_dbl(r, &pending_dbl);
+                p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, wnaf_g0[bit], WINDOW_G);
+                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+            }
+            if (bit < bits_g1 && wnaf_g1[bit] != 0) {
+                p521_ecmult_flush_dbl(r, &pending_dbl);
+                p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, wnaf_g1[bit], WINDOW_G);
+                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+            }
+#endif
         }
+        p521_ecmult_flush_dbl(r, &pending_dbl);
     }
 
     secp256k1_scratch_apply_checkpoint(error_callback, scratch, cp);
@@ -822,17 +872,26 @@ static int p521_ecmult_multi_var(const secp256k1_callback *error_callback, secp2
         return p521_ecmult_multi_simple_var(r, inp_g_sc, cb, cbdata, n);
     }
 
+#ifdef EXHAUSTIVE_TEST_ORDER
     if (inp_g_sc != NULL && !p521_scalar_is_zero(inp_g_sc)) {
         p521_ecmult(&acc, NULL, NULL, inp_g_sc);
     } else {
         p521_gej_set_infinity(&acc);
     }
+#else
+    p521_gej_set_infinity(&acc);
+#endif
 
     i = 0;
     while (i < n) {
         p521_gej chunk_acc;
         size_t chunk = (n - i > max_chunk) ? max_chunk : (n - i);
-        if (!p521_ecmult_strauss_batch(error_callback, scratch, &chunk_acc, cb, cbdata, i, chunk)) {
+#ifdef EXHAUSTIVE_TEST_ORDER
+        const p521_scalar *chunk_g = NULL;
+#else
+        const p521_scalar *chunk_g = (i == 0) ? inp_g_sc : NULL;
+#endif
+        if (!p521_ecmult_strauss_batch(error_callback, scratch, &chunk_acc, chunk_g, cb, cbdata, i, chunk)) {
             return 0;
         }
         p521_gej_add_var(&acc, &acc, &chunk_acc, NULL);

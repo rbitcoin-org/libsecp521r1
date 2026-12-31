@@ -163,6 +163,105 @@ static void test_ecmult_multi_scratch(const secp521r1_context *ctx) {
         CHECK(secp256k1_scratch_max_allocation(&ctx->error_callback, sc_full, 0) == max_full_before);
     }
 
+    /* Test split-G folding when ALL points in chunk 0 are inactive (zero/inf/zero). */
+    {
+        p521_scalar sc_inact[4];
+        p521_ge pt_inact[4];
+        p521_gej got_inact, ref_inact;
+        struct ex_multi_data cb_inact;
+        p521_scalar_set_int(&sc_inact[0], 0);
+        p521_scalar_set_int(&sc_inact[1], 1);
+        p521_ge_set_infinity(&pt_inact[1]);
+        p521_scalar_set_int(&sc_inact[2], 0);
+        sc_inact[3] = scs[1];
+        pt_inact[0] = pts[0];
+        pt_inact[2] = pts[2];
+        pt_inact[3] = pts[1];
+        cb_inact.scs = sc_inact;
+        cb_inact.pts = pt_inact;
+        cb_inact.fail_idx = (size_t)-1;
+        gej_mul_simple_ex(&ref_inact, &p521_ge_const_g, &g_sc);
+        {
+            p521_gej term;
+            gej_mul_simple_ex(&term, &pt_inact[3], &sc_inact[3]);
+            p521_gej_add_var(&ref_inact, &ref_inact, &term, NULL);
+        }
+        CHECK(p521_ecmult_multi_var(&ctx->error_callback, sc_chunk, &got_inact, &g_sc, ex_multi_cb, &cb_inact, 4) == 1);
+        CHECK(p521_gej_eq_var(&got_inact, &ref_inact));
+    }
+
+    /* Test bip-schnorr-secp521r1 BatchVerify: odd max_chunk == 5 (straddles (R, P) pair across chunks)
+     * plus exact seed and a_1..a_5 KATs matching p521/tools/reference.py. */
+    {
+        unsigned char sigs[6][131], msgs[6][5];
+        secp521r1_pubkey pks[6];
+        const unsigned char *sig_p[6], *msg_p[6];
+        size_t msg_l[6];
+        const secp521r1_pubkey *pk_p[6];
+        size_t chunk5_size = fixed_bytes + 5 * per_pt + P521_STRAUSS_SCRATCH_OBJECTS * 16 + 128;
+        secp521r1_scratch_space *sc5 = secp521r1_scratch_space_create(ctx, chunk5_size);
+        static const unsigned char want_seed[32] = {
+            0x88,0x6d,0xdb,0xe5,0x6c,0x00,0x9c,0x45,0xb7,0xe1,0x05,0x5a,0x60,0x02,0x5f,0x48,
+            0x9c,0x7e,0x32,0xd3,0xdf,0x2a,0x7d,0x05,0x2d,0x5b,0xac,0x07,0x02,0xd7,0x4c,0xf9
+        };
+        static const unsigned char want_a[5][16] = {
+            { 0x6a,0x5c,0x19,0x50,0xea,0x9a,0x19,0x24,0xaf,0xfa,0x1a,0xe7,0x91,0x90,0x3f,0xa8 },
+            { 0x17,0xe0,0x12,0x48,0xcf,0xcf,0x35,0xc8,0x4b,0xc3,0x27,0x1e,0xc5,0xa5,0x41,0xf6 },
+            { 0xe6,0x25,0x33,0x56,0xc5,0x5c,0xf0,0x98,0x75,0x01,0x71,0x58,0xef,0x62,0xa5,0x8a },
+            { 0x90,0xad,0xbd,0x0f,0xec,0x6b,0xa9,0xe2,0x9b,0x85,0x2f,0xf4,0x2b,0xdc,0xe6,0x2a },
+            { 0x59,0xee,0x43,0x43,0x33,0xd7,0x7e,0x35,0x97,0x3f,0xe8,0x87,0xce,0x01,0x60,0x16 }
+        };
+        secp256k1_sha256 sha;
+        unsigned char seed32[32], aux0[32];
+        p521_schnorrsig_batch_data bd;
+        size_t k;
+
+        CHECK(sc5 != NULL);
+        CHECK(p521_strauss_max_points(&ctx->error_callback, sc5) == 5);
+        memset(aux0, 0, sizeof(aux0));
+        secp256k1_sha256_initialize(&sha);
+        for (k = 0; k < 6; k++) {
+            unsigned char sk[66], pk66[66], len_be[8];
+            secp521r1_keypair kp;
+            size_t l66 = 66;
+            memset(sk, 0, 66);
+            sk[65] = (unsigned char)(k + 1);
+            memset(msgs[k], (int)k, k);
+            CHECK(secp521r1_keypair_create(ctx, &kp, sk) == 1);
+            CHECK(secp521r1_keypair_pub(ctx, &pks[k], &kp) == 1);
+            CHECK(secp521r1_ec_pubkey_serialize(ctx, pk66, &l66, &pks[k], SECP521R1_EC_PACKED) == 1);
+            CHECK(secp521r1_schnorrsig_sign(ctx, sigs[k], k ? msgs[k] : NULL, k, &kp, aux0) == 1);
+            secp256k1_write_be64(len_be, (uint64_t)k);
+            secp256k1_sha256_write(&ctx->hash_ctx, &sha, pk66, 66);
+            secp256k1_sha256_write(&ctx->hash_ctx, &sha, sigs[k], 131);
+            secp256k1_sha256_write(&ctx->hash_ctx, &sha, len_be, 8);
+            if (k > 0) secp256k1_sha256_write(&ctx->hash_ctx, &sha, msgs[k], k);
+            sig_p[k] = sigs[k];
+            msg_p[k] = k ? msgs[k] : NULL;
+            msg_l[k] = k;
+            pk_p[k] = &pks[k];
+        }
+        secp256k1_sha256_finalize(&ctx->hash_ctx, &sha, seed32);
+        CHECK(memcmp(seed32, want_seed, 32) == 0);
+        memcpy(bd.seed32, seed32, 32);
+        bd.cached_ctr = 0;
+        bd.has_blk = 0;
+        for (k = 1; k < 6; k++) {
+            p521_scalar a_got, a_want;
+            unsigned char buf[66];
+            int ov = 0;
+            p521_schnorrsig_batch_randomizer(&a_got, &bd, k);
+            memset(buf, 0, 50);
+            memcpy(buf + 50, want_a[k - 1], 16);
+            p521_scalar_set_b66(&a_want, buf, &ov);
+            CHECK(!ov && p521_scalar_eq(&a_got, &a_want));
+        }
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc5, sig_p, msg_p, msg_l, pk_p, 6) == 1);
+        sigs[3][130] ^= 0x01U;
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc5, sig_p, msg_p, msg_l, pk_p, 6) == 0);
+        secp521r1_scratch_space_destroy(ctx, sc5);
+    }
+
     secp521r1_scratch_space_destroy(ctx, sc_tiny);
     secp521r1_scratch_space_destroy(ctx, sc_chunk);
     secp521r1_scratch_space_destroy(ctx, sc_full);
