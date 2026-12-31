@@ -76,12 +76,11 @@ static void p521_sp_create_shared_secret(const secp521r1_context *ctx, unsigned 
     p521_ecmult_const_blinded(&ss_j, public_component, secret_component, &ctx->ecmult_const_blind);
     p521_ge_set_gej(&ss, &ss_j);
 
-    /* Constant-time packed66 serialization: bit 7 of byte 0 = y-parity,
-     * bits 6..1 = 0, bit 0 = x[520]. */
+    /* Constant-time typed packed66 serialization: byte 0 = 0x08 | (y_0 << 1) | x[520]. */
     p521_fe_normalize(&ss.x);
     p521_fe_normalize(&ss.y);
     p521_fe_get_bytes(shared_secret66, &ss.x);
-    shared_secret66[0] |= (unsigned char)(p521_fe_is_odd(&ss.y) << 7);
+    shared_secret66[0] |= (unsigned char)(0x08U | (p521_fe_is_odd(&ss.y) << 1));
 
     p521_ge_clear(&ss);
     p521_gej_clear(&ss_j);
@@ -363,8 +362,8 @@ int secp521r1_silentpayments_recipient_label_serialize(const secp521r1_context *
 
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(out66 != NULL);
-    /* 0x00^66 is a valid packed66 P-521 point (0, +sqrt(b)); fill failure with 0xFF. */
-    memset(out66, 0xff, 66);
+    /* Zero-filled output is unparseable under 0x08..0x0B header encoding. */
+    memset(out66, 0, 66);
     ARG_CHECK(label != NULL);
 
     if (!p521_sp_label_load(ctx, &ge, label)) {

@@ -8,10 +8,10 @@
 
 #include "../../../include/secp521r1_hd.h"
 
-/* Extended key binary layout (146 bytes, Roasbeef libp521/v4 packed66):
+/* Extended key binary layout (146 bytes, typed packed66):
  *   [0..3]   magic   = "P521" (0x50 0x35 0x32 0x31)
  *   [4]      version = 0x04
- *   [5]      codec   = 0x01 (packed66)
+ *   [5]      codec   = 0x02 (typed packed66; 0x01 was legacy bit-7 packed66)
  *   [6]      kind    = 0x00 (private) or 0x01 (public)
  *   [7]      depth   = 0..255
  *   [8..11]  parent fingerprint (first 4 bytes of hd/id(parent_pk), or 0 for master)
@@ -19,8 +19,8 @@
  *   [16..79] chaincode (64 bytes)
  *   [80..145] scalar66 (private) or packed66(pk) (public)
  */
-static const unsigned char p521_hd_header_priv[7] = { 'P', '5', '2', '1', 0x04, 0x01, 0x00 };
-static const unsigned char p521_hd_header_pub[7]  = { 'P', '5', '2', '1', 0x04, 0x01, 0x01 };
+static const unsigned char p521_hd_header_priv[7] = { 'P', '5', '2', '1', 0x04, 0x02, 0x00 };
+static const unsigned char p521_hd_header_pub[7]  = { 'P', '5', '2', '1', 0x04, 0x02, 0x01 };
 
 static void p521_hd_key_id_ge(unsigned char *out32, p521_ge *pk) {
     unsigned char pk_enc[66];

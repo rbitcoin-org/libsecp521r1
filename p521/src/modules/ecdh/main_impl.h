@@ -15,8 +15,8 @@ static int p521_ecdh_hash_function_shake256(unsigned char *output, const unsigne
     p521_shake256 st;
     (void)data;
 
-    memcpy(packed, x66, 66);
-    packed[0] |= (unsigned char)((y66[65] & 1U) << 7);
+    packed[0] = (unsigned char)(0x08U | ((y66[65] & 1U) << 1) | (x66[0] & 1U));
+    memcpy(packed + 1, x66 + 1, 65);
     p521_shake256_v4_init(&st, "ecdh", 4, 32);
     p521_shake256_v4_write_frame(&st, packed, 66);
     p521_shake256_v4_finish(&st, output, 32);
@@ -29,8 +29,8 @@ static int p521_ecdh_hash_function_sha512(unsigned char *output, const unsigned 
     p521_sha512 st;
     (void)data;
 
-    memcpy(packed, x66, 66);
-    packed[0] |= (unsigned char)((y66[65] & 1U) << 7);
+    packed[0] = (unsigned char)(0x08U | ((y66[65] & 1U) << 1) | (x66[0] & 1U));
+    memcpy(packed + 1, x66 + 1, 65);
     p521_sha512_initialize(&st);
     p521_sha512_write(&st, packed, 66);
     p521_sha512_finalize(&st, output);

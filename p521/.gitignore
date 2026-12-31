@@ -7,5 +7,5 @@ bench-results-*.txt
 __pycache__/
 *.pyc
 !Makefile
-!vectors/roasbeef_packed66/*.txt
+!vectors/bip_schnorr_secp521r1/*.csv
 !vectors/wycheproof/*.json

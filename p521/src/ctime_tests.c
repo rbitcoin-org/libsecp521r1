@@ -174,7 +174,7 @@ static const unsigned char *ctime_sp_label_lookup(const unsigned char *label66, 
 }
 
 static void run_api_ctime_tests(secp521r1_context *ctx) {
-    unsigned char key[66], key2[66], msg64[64], msg32[32], aux32[32], tweak[66], out64[64], sig132[132];
+    unsigned char key[66], key2[66], msg64[64], msg32[32], aux32[32], tweak[66], out64[64], sig131[131];
     secp521r1_pubkey pk, pk2;
     secp521r1_ecdsa_signature sig;
     secp521r1_ecdsa_recoverable_signature rsig;
@@ -237,6 +237,29 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
         SECP256K1_CHECKMEM_DEFINE(tweak, 66);
     }
 
+    /* 2b. ec_seckey_serialize_typed / ec_seckey_parse_typed (constant time) */
+    {
+        unsigned char typed[66], parsed_sk[66];
+        SECP256K1_CHECKMEM_UNDEFINE(key, sizeof(key));
+        ret = secp521r1_ec_seckey_serialize_typed(ctx, typed, key);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ret = secp521r1_ec_seckey_parse_typed(ctx, parsed_sk, typed);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(parsed_sk, sizeof(parsed_sk));
+        SECP256K1_CHECKMEM_DEFINE(typed, sizeof(typed));
+        SECP256K1_CHECKMEM_DEFINE(key, sizeof(key));
+        CHECK(ret == 1 && memcmp(parsed_sk, key, 66) == 0);
+        /* Also test invalid typed header byte in constant time. */
+        typed[0] ^= 0x20U;
+        SECP256K1_CHECKMEM_UNDEFINE(typed, sizeof(typed));
+        ret = secp521r1_ec_seckey_parse_typed(ctx, parsed_sk, typed);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(parsed_sk, sizeof(parsed_sk));
+        SECP256K1_CHECKMEM_DEFINE(typed, sizeof(typed));
+        CHECK(ret == 0);
+    }
+
     /* 3. ecdsa_sign & ecdsa_sign_recoverable (constant time in seckey) */
     SECP256K1_CHECKMEM_UNDEFINE(key, sizeof(key));
     ret = secp521r1_ecdsa_sign(ctx, &sig, msg64, key, NULL, NULL);
@@ -267,15 +290,38 @@ static void run_api_ctime_tests(secp521r1_context *ctx) {
     CHECK(ret == 1);
 
     SECP256K1_CHECKMEM_UNDEFINE(aux32, sizeof(aux32));
-    ret = secp521r1_schnorrsig_sign(ctx, sig132, msg32, sizeof(msg32), &kp, aux32);
+    ret = secp521r1_schnorrsig_sign(ctx, sig131, msg32, sizeof(msg32), &kp, aux32);
     SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
-    SECP256K1_CHECKMEM_DEFINE(sig132, sizeof(sig132));
+    SECP256K1_CHECKMEM_DEFINE(sig131, sizeof(sig131));
     SECP256K1_CHECKMEM_DEFINE(aux32, sizeof(aux32));
     CHECK(ret == 1);
-    CHECK(secp521r1_schnorrsig_verify(ctx, sig132, msg32, sizeof(msg32), &pk) == 1);
+    CHECK(secp521r1_schnorrsig_verify(ctx, sig131, msg32, sizeof(msg32), &pk) == 1);
+
+    /* Exercise all 3 cXOF nonce derivation functions under taint. */
+    {
+        secp521r1_nonce_function_hardened cxofs[3];
+        int ci;
+        cxofs[0] = secp521r1_nonce_function_schnorr_xsha256;
+        cxofs[1] = secp521r1_nonce_function_schnorr_cshake128;
+        cxofs[2] = secp521r1_nonce_function_schnorr_shake128;
+        for (ci = 0; ci < 3; ci++) {
+            secp521r1_schnorrsig_extraparams ep = SECP521R1_SCHNORRSIG_EXTRAPARAMS_INIT;
+            ep.noncefp = cxofs[ci];
+            ep.ndata = aux32;
+            SECP256K1_CHECKMEM_UNDEFINE(aux32, sizeof(aux32));
+            SECP256K1_CHECKMEM_UNDEFINE(&kp, sizeof(kp));
+            ret = secp521r1_schnorrsig_sign_custom(ctx, sig131, msg32, sizeof(msg32), &kp, &ep);
+            SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+            SECP256K1_CHECKMEM_DEFINE(sig131, sizeof(sig131));
+            SECP256K1_CHECKMEM_DEFINE(aux32, sizeof(aux32));
+            SECP256K1_CHECKMEM_DEFINE(&kp, sizeof(kp));
+            CHECK(ret == 1);
+            CHECK(secp521r1_schnorrsig_verify(ctx, sig131, msg32, sizeof(msg32), &pk) == 1);
+        }
+    }
 
     {
-        unsigned char presig[132], adap_sig[132];
+        unsigned char presig[131], adap_sig[131];
         SECP256K1_CHECKMEM_UNDEFINE(aux32, sizeof(aux32));
         ret = secp521r1_adaptor_presign(ctx, presig, msg32, sizeof(msg32), &kp, &pk2, aux32);
         SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));

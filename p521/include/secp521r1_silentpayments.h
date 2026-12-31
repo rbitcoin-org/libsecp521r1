@@ -11,13 +11,13 @@ extern "C" {
 #endif
 
 /** This module provides an implementation of Silent Payments adapted from
- *  BIP 352 for NIST P-521 (secp521r1) with Roasbeef libp521/v4 full (x, y)
+ *  BIP 352 for NIST P-521 (secp521r1) with full (x, y) typed
  *  packed66 public keys and length-framed SHAKE256 domain separation.
  *
  *  Unlike secp256k1 (which splits inputs into plain and x-only taproot keys
  *  and outputs x-only keys), secp521r1 uses full (x, y) public keys
  *  (secp521r1_pubkey, serialized in 66 bytes via SECP521R1_EC_PACKED:
- *  bit 7 of byte 0 = y-parity, bits 6..1 = 0, bit 0 = x[520]) everywhere:
+ *  byte 0 = 0x08 | ((y & 1) << 1) | x[520], bytes 1..65 = x[1..65]) everywhere:
  *    - No parity negation is applied to keypair inputs or generated outputs.
  *    - Generated outputs and scanned transaction outputs are full
  *      secp521r1_pubkey values (including the valid x = 0 curve points).
@@ -113,8 +113,8 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_silentpayments_recipien
 
 /** Serialize a Silent Payments label to 66-byte packed format.
  *
- *  Returns: 1 on success, 0 on invalid arguments (on failure, out66 is filled
- *           with unparseable 0xFF bytes, since 0x00^66 is a valid P-521 point).
+ *  Returns: 1 on success, 0 on invalid arguments (on failure, out66 is
+ *           zero-filled; 0x00^66 is unparseable under 0x08..0x0B).
  *  Args:    ctx: pointer to a context object.
  *  Out:   out66: pointer to a 66-byte array to store the serialized label.
  *  In:    label: pointer to the label.

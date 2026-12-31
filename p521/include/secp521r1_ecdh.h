@@ -16,10 +16,11 @@ typedef int (*secp521r1_ecdh_hash_function)(
     void *data
 );
 
-/* Default ECDH hash function: 32-byte Roasbeef libp521/v4 SHAKE256("ecdh", packed66(S)). */
+/* Default ECDH hash function: 32-byte libp521/v4 framed SHAKE256("ecdh", packed66(S)),
+ * where packed66(S) uses the typed 66-byte encoding (byte 0 in 0x08..0x0B). */
 SECP521R1_API extern const secp521r1_ecdh_hash_function secp521r1_ecdh_hash_function_shake256;
 
-/* SHA-512 ECDH hash function: 64-byte SHA-512(packed66(S)). */
+/* SHA-512 ECDH hash function: 64-byte SHA-512(packed66(S)) (0x08..0x0B). */
 SECP521R1_API extern const secp521r1_ecdh_hash_function secp521r1_ecdh_hash_function_sha512;
 
 /* Alias for the default ECDH hash function (secp521r1_ecdh_hash_function_shake256). */

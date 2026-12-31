@@ -570,7 +570,7 @@ int secp521r1_musig_nonce_process(const secp521r1_context *ctx, secp521r1_musig_
     }
 
     p521_eckey_pubkey_serialize_packed(&si.fin_nonce, r_enc);
-    p521_schnorr_challenge(&si.challenge, r_enc, q_enc, msg, msglen);
+    p521_schnorr_challenge(&ctx->hash_ctx, &si.challenge, r_enc, q_enc, msg, msglen);
     p521_scalar_mul(&si.tweak_term, &si.challenge, &cache_i.tweak);
     p521_musig_ctx_hash(si.pre_ctx_hash, keyagg_cache, NULL, 0, 0);
     p521_musig_ctx_hash(si.bound_ctx_hash, keyagg_cache, msg, msglen, 1);
@@ -723,14 +723,15 @@ int secp521r1_musig_partial_sig_verify(const secp521r1_context *ctx, const secp5
     return p521_schnorr_verify_equation(&R_i, &pk, &e_mu, &s);
 }
 
-int secp521r1_musig_partial_sig_agg(const secp521r1_context *ctx, unsigned char *sig132, const secp521r1_musig_session *session, const secp521r1_musig_partial_sig *const *partial_sigs, size_t n_sigs) {
+int secp521r1_musig_partial_sig_agg(const secp521r1_context *ctx, unsigned char *sig131, const secp521r1_musig_session *session, const secp521r1_musig_partial_sig *const *partial_sigs, size_t n_sigs) {
     p521_musig_session_internal si;
     p521_scalar s;
+    unsigned char r_enc[66], s_buf[66];
     size_t i;
 
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(sig132 != NULL);
-    memset(sig132, 0, 132);
+    ARG_CHECK(sig131 != NULL);
+    memset(sig131, 0, 131);
     ARG_CHECK(session != NULL);
     ARG_CHECK(partial_sigs != NULL);
     ARG_CHECK(n_sigs >= 1);
@@ -749,8 +750,13 @@ int secp521r1_musig_partial_sig_agg(const secp521r1_context *ctx, unsigned char 
         p521_scalar_add(&s, &s, &term);
     }
 
-    p521_eckey_pubkey_serialize_packed(&si.fin_nonce, sig132);
-    p521_scalar_get_b66(sig132 + 66, &s);
+    {
+        int ser_ok = p521_eckey_pubkey_serialize_packed(&si.fin_nonce, r_enc);
+        VERIFY_CHECK(ser_ok);
+        (void)ser_ok;
+    }
+    p521_scalar_get_b66(s_buf, &s);
+    p521_schnorr_pack_sig(sig131, r_enc, s_buf);
     return 1;
 }
 

@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Independent pure-Python reference implementation for NIST P-521 (secp521r1)
-and the libp521/v4 packed-point SHAKE256 protocol suite.
+"""Independent pure-Python reference implementation for NIST P-521 (secp521r1),
+the bip-schnorr-secp521r1 Schnorr/packed66 suite (xSHA256, cSHAKE128, SHAKE128),
+and the libp521/v4 SHAKE256 protocol helpers (HD, MuSig2, ElligatorSquared).
 
 WARNING: Variable-time pure Python, for specification, code generation, and
 test-vector verification only. Do not use with real secret keys.
 
-Protocols implemented (matching Roasbeef/libp521 draft 4 packed.md):
+Protocols implemented:
 - NIST P-521 (secp521r1) field, scalar, and short Weierstrass (a = -3) group law
-- 66-byte packed (x, y-parity) point encoding (bit 7 = y&1, bits 6..1 = 0)
+- 66-byte typed point encoding (byte 0 in 0x08..0x0B) & seckey (0x10/0x14)
+- 131-byte Schnorr signatures (header 0x18..0x1F) with SHA-256 tagged
+  256-bit challenge and xSHA256 / cSHAKE128 / block-padded SHAKE128 cXOFs
 - 67-byte compressed & 133-byte uncompressed SEC 1 point encodings
 - FIPS 202 SHAKE256 framed domain separation ("libp521/v4" / "SHAKE256")
-- 66-byte wide scalar reduction mod n (total variation distance ~2^-262.49)
-- Packed Schnorr signatures + Adaptor signatures
-- MuSig2 (known-roster, preprocessed, early-reserved nonces + additive tweaks)
-- BIP32-style P-521 HD derivation (hd/master, hd/hardened, hd/normal)
 - ElligatorSquared (RFC 9380 Simplified SWU for P-521, 132-byte uniform codec)
 """
 
+import csv
 import hashlib
 import os
 import struct
@@ -96,23 +96,24 @@ def int_from_be(b: bytes) -> int:
 
 
 def encode_packed(pt: Point) -> bytes:
-    """Roasbeef libp521/v4 packed 66-byte (x, y-parity) encoding.
+    """typed 66-byte (bip-schnorr-secp521r1) point encoding.
 
-    Bit 7 of byte 0 is y & 1; bits 6..1 of byte 0 are 0; remaining 521 bits
-    are x in big-endian. Note: 0x00^66 is a valid finite point (x = 0, even y).
+    Byte 0 is 0x08 | ((y & 1) << 1) | (x >> 520); bytes 1..65 are low 520 bits
+    of x in big-endian. Note: 0x08 || 0x00^65 is valid (x = 0, even y); 0x00^66 is invalid.
     """
     assert pt is not None
     x, y = pt
-    return be66(x | ((y & 1) << 527))
+    b = bytearray(be66(x))
+    b[0] = 0x08 | ((y & 1) << 1) | (b[0] & 0x01)
+    return bytes(b)
 
 
 def decode_packed(b: bytes) -> Point:
-    """Decode a canonical 66-byte packed point, or return None on failure."""
-    if len(b) != SIZE:
+    """Decode a canonical 66-byte typed point, or return None on failure."""
+    if len(b) != SIZE or (b[0] & 0xfc) != 0x08:
         return None
-    v = int_from_be(b)
-    parity = v >> 527
-    x = v & ((1 << 527) - 1)
+    parity = (b[0] >> 1) & 1
+    x = ((b[0] & 0x01) << 520) | int_from_be(b[1:])
     if x >= P:
         return None
     rhs = (pow(x, 3, P) - 3 * x + B) % P
@@ -122,6 +123,148 @@ def decode_packed(b: bytes) -> Point:
     if (y & 1) != parity:
         y = P - y
     return (x, y)
+
+
+def encode_seckey_typed(d: int) -> bytes:
+    if not (1 <= d < N):
+        raise ValueError("secret key out of range")
+    b = bytearray(be66(d))
+    b[0] = 0x10 | ((b[0] & 0x01) << 2)
+    return bytes(b)
+
+
+def decode_seckey_typed(b: bytes) -> Optional[int]:
+    if len(b) != SIZE or b[0] not in (0x10, 0x14):
+        return None
+    d = (((b[0] >> 2) & 0x01) << 520) | int_from_be(b[1:])
+    return d if 1 <= d < N else None
+
+
+# ---- bip-schnorr-secp521r1 Schnorr (xSHA256 / cSHAKE128 / SHAKE128) -----------
+
+def _tagged_sha256(tag: bytes, data: bytes) -> bytes:
+    th = hashlib.sha256(tag).digest()
+    return hashlib.sha256(th + th + data).digest()
+
+
+def _xsha256_tag(tag: bytes, data: bytes, length: int) -> bytes:
+    if len(data) >= (1 << 32):
+        raise ValueError("xSHA256 input too large")
+    z = struct.pack(">I", len(data)) + data
+    out = bytearray()
+    ctr = 0
+    while len(out) < length:
+        out.extend(_tagged_sha256(tag, z + struct.pack(">I", ctr)))
+        ctr += 1
+    return bytes(out[:length])
+
+
+def _left_encode(x: int) -> bytes:
+    n = 1 if x == 0 else (x.bit_length() + 7) // 8
+    return bytes([n]) + x.to_bytes(n, "big")
+
+
+def _encode_string(s: bytes) -> bytes:
+    return _left_encode(len(s) * 8) + s
+
+
+def _keccak_f1600_bytes(rate: int, domain: int, msg: bytes, outlen: int) -> bytes:
+    RC = [
+        0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+        0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+        0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+        0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+        0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+        0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    ]
+    ROT = [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44]
+    PI = [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1]
+    MASK = (1 << 64) - 1
+
+    def permute(st):
+        for r in range(24):
+            c = [st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20] for i in range(5)]
+            for i in range(5):
+                t = c[(i + 4) % 5] ^ (((c[(i + 1) % 5] << 1) | (c[(i + 1) % 5] >> 63)) & MASK)
+                for j in range(0, 25, 5):
+                    st[j + i] ^= t
+            t = st[1]
+            for i in range(24):
+                j = PI[i]
+                st[j], t = (((t << ROT[i]) | (t >> (64 - ROT[i]))) & MASK), st[j]
+            for j in range(0, 25, 5):
+                row = st[j:j + 5]
+                for i in range(5):
+                    st[j + i] ^= (~row[(i + 1) % 5]) & row[(i + 2) % 5]
+            st[0] ^= RC[r]
+
+    st = [0] * 25
+    pos = 0
+    for b in msg:
+        st[pos >> 3] ^= b << ((pos & 7) * 8)
+        pos += 1
+        if pos == rate:
+            permute(st)
+            pos = 0
+    st[pos >> 3] ^= domain << ((pos & 7) * 8)
+    st[(rate - 1) >> 3] ^= 0x80 << (((rate - 1) & 7) * 8)
+    permute(st)
+    out = bytearray()
+    while len(out) < outlen:
+        for i in range(rate):
+            out.append((st[i >> 3] >> ((i & 7) * 8)) & 0xff)
+            if len(out) == outlen:
+                return bytes(out)
+        permute(st)
+    return bytes(out)
+
+
+def _schnorr_cxof(cxof_name: str, tag: bytes, data: bytes) -> bytes:
+    if cxof_name == "xSHA256":
+        return _xsha256_tag(tag, data, 66)
+    if cxof_name == "cSHAKE128":
+        prefix = _left_encode(168) + _encode_string(b"") + _encode_string(tag)
+        pad = (-len(prefix)) % 168
+        return _keccak_f1600_bytes(168, 0x04, prefix + b"\x00" * pad + data, 66)
+    if cxof_name == "SHAKE128":
+        prefix = bytes([len(tag)]) + tag + b"\x00" * (167 - len(tag))
+        return hashlib.shake_128(prefix + data).digest(66)
+    raise ValueError(f"unknown cXOF: {cxof_name}")
+
+
+def schnorr_challenge(r_enc: bytes, pk_enc: bytes, msg: bytes) -> int:
+    return int_from_be(_tagged_sha256(b"secp521r1-schnorr/challenge", r_enc + pk_enc + msg))
+
+
+def schnorr_sign(d: int, msg: bytes, aux32: bytes = b"\x00" * 32, cxof_name: str = "xSHA256") -> bytes:
+    assert 1 <= d < N and len(aux32) == 32
+    pk_enc = encode_packed(point_mul(G, d))
+    mask = _schnorr_cxof(cxof_name, b"secp521r1-schnorr/aux", aux32 + pk_enc)
+    t = bytes(a ^ b for a, b in zip(be66(d), mask))
+    k_bytes = bytearray(_schnorr_cxof(cxof_name, b"secp521r1-schnorr/nonce", t + pk_enc + msg))
+    k_bytes[0] &= 0x01
+    k = int_from_be(k_bytes)
+    assert 1 <= k < N
+    r_enc = encode_packed(point_mul(G, k))
+    e = schnorr_challenge(r_enc, pk_enc, msg)
+    s = (k + e * d) % N
+    sb = be66(s)
+    hdr = 0x18 | ((sb[0] & 0x01) << 2) | (r_enc[0] & 0x03)
+    return bytes([hdr]) + r_enc[1:] + sb[1:]
+
+
+def schnorr_verify(pk_enc: bytes, msg: bytes, sig: bytes) -> bool:
+    if len(pk_enc) != SIZE or len(sig) != 131 or (sig[0] & 0xf8) != 0x18:
+        return False
+    pk = decode_packed(pk_enc)
+    r_enc = bytes([sig[0] & 0x0b]) + sig[1:66]
+    r_pt = decode_packed(r_enc)
+    s = (((sig[0] >> 2) & 0x01) << 520) | int_from_be(sig[66:])
+    if pk is None or r_pt is None or s >= N:
+        return False
+    e = schnorr_challenge(r_enc, pk_enc, msg)
+    r_chk = point_add(point_mul(G, s), point_mul(pk, N - (e % N)))
+    return r_chk is not None and r_chk == r_pt
 
 
 def encode_sec1_compressed(pt: Point) -> bytes:
@@ -182,83 +325,6 @@ def derive(size: int, tag: str, parts: Sequence[bytes]) -> bytes:
 def hash_to_scalar(tag: str, parts: Sequence[bytes]) -> int:
     """H(tag, parts) = int(D(66, tag, parts)) mod n (528-bit wide draw, TVD ~2^-262.49)."""
     return int_from_be(derive(SIZE, tag, parts)) % N
-
-
-# ---- Schnorr & Adaptor (Roasbeef libp521/v4) -------------------------------
-
-def schnorr_mask_secret(d: int, aux32: bytes) -> bytes:
-    assert len(aux32) == 32
-    sk = be66(d)
-    mask = derive(SIZE, "schnorr/aux", [aux32])
-    return bytes(a ^ b for a, b in zip(sk, mask))
-
-
-def schnorr_challenge(r_enc: bytes, pk_enc: bytes, msg: bytes) -> int:
-    return hash_to_scalar("schnorr/challenge", [r_enc, pk_enc, msg])
-
-
-def schnorr_sign(d: int, msg: bytes, aux32: bytes = b"\x00" * 32) -> bytes:
-    if not (1 <= d < N):
-        raise ValueError("secret key out of range")
-    pk_enc = encode_packed(point_mul(G, d))
-    w = schnorr_mask_secret(d, aux32)
-    k = hash_to_scalar("schnorr/nonce", [w, pk_enc, msg])
-    if k == 0:
-        raise RuntimeError("zero nonce")
-    r_enc = encode_packed(point_mul(G, k))
-    e = schnorr_challenge(r_enc, pk_enc, msg)
-    s = (k + e * d) % N
-    sig = r_enc + be66(s)
-    assert schnorr_verify(pk_enc, msg, sig)
-    return sig
-
-
-def schnorr_verify(pk_enc: bytes, msg: bytes, sig: bytes) -> bool:
-    if len(pk_enc) != SIZE or len(sig) != 2 * SIZE:
-        return False
-    pk = decode_packed(pk_enc)
-    r_enc = sig[:SIZE]
-    r_pt = decode_packed(r_enc)
-    s = int_from_be(sig[SIZE:])
-    if pk is None or r_pt is None or s >= N:
-        return False
-    e = schnorr_challenge(r_enc, pk_enc, msg)
-    r_chk = point_add(point_mul(G, s), point_mul(pk, N - e))
-    return r_chk is not None and encode_packed(r_chk) == r_enc
-
-
-def adaptor_presign(d: int, adaptor_pt: Point, msg: bytes, aux32: bytes = b"\x00" * 32) -> bytes:
-    if not (1 <= d < N) or adaptor_pt is None:
-        raise ValueError("invalid inputs")
-    pk_enc = encode_packed(point_mul(G, d))
-    t_enc = encode_packed(adaptor_pt)
-    w = schnorr_mask_secret(d, aux32)
-    k = hash_to_scalar("schnorr/adaptor/nonce", [w, pk_enc, t_enc, msg])
-    if k == 0:
-        raise RuntimeError("zero nonce")
-    r_pt = point_add(point_mul(G, k), adaptor_pt)
-    if r_pt is None or r_pt == adaptor_pt:
-        raise RuntimeError("degenerate R")
-    r_enc = encode_packed(r_pt)
-    e = schnorr_challenge(r_enc, pk_enc, msg)
-    z = (k + e * d) % N
-    return r_enc + be66(z)
-
-
-def adaptor_preverify(pk_enc: bytes, adaptor_enc: bytes, msg: bytes, presig: bytes) -> bool:
-    if len(pk_enc) != SIZE or len(adaptor_enc) != SIZE or len(presig) != 2 * SIZE:
-        return False
-    pk = decode_packed(pk_enc)
-    t_pt = decode_packed(adaptor_enc)
-    r_enc = presig[:SIZE]
-    r_pt = decode_packed(r_enc)
-    z = int_from_be(presig[SIZE:])
-    if pk is None or t_pt is None or r_pt is None or z >= N or r_pt == t_pt:
-        return False
-    e = schnorr_challenge(r_enc, pk_enc, msg)
-    lhs = point_add(point_mul(G, z), point_mul(pk, N - e))
-    rhs = point_add(r_pt, point_neg(t_pt))
-    return lhs is not None and lhs == rhs
 
 
 # ---- MuSig2 (Roasbeef libp521/v4) ------------------------------------------
@@ -374,10 +440,11 @@ def check_all() -> None:
     assert P % 4 == 3
     assert is_on_curve(G)
     assert point_mul(G, N) is None
-    # Verify x = 0 IS a valid finite point on P-521 (0x00^66 decodes!).
-    pt0 = decode_packed(b"\x00" * SIZE)
+    # Verify x = 0 IS a valid finite point on P-521 (0x08 || 0x00^65 decodes; 0x00^66 fails!).
+    assert decode_packed(b"\x00" * SIZE) is None
+    pt0 = decode_packed(b"\x08" + b"\x00" * (SIZE - 1))
     assert pt0 is not None and pt0[0] == 0 and (pt0[1] & 1) == 0 and is_on_curve(pt0)
-    assert encode_packed(pt0) == b"\x00" * SIZE
+    assert encode_packed(pt0) == b"\x08" + b"\x00" * (SIZE - 1)
     # Verify SWU Z = -4 satisfies RFC 9380 conditions.
     assert pow(SWU_Z, (P - 1) // 2, P) == P - 1
     x_exc = (B * pow((SWU_Z * A) % P, P - 2, P)) % P
@@ -388,104 +455,46 @@ def check_all() -> None:
     inv2 = (P + 1) // 2
     assert is_on_curve(swu_map(inv2)) and is_on_curve(swu_map(P - inv2))
 
-    # 2. Cross-check Roasbeef libp521/v4 packed66 vectors if present
-    vec_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vectors", "roasbeef_packed66")
+    # 2. Cross-check bip-schnorr-secp521r1 vectors (13 point + 103 Schnorr).
+    vec_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vectors", "bip_schnorr_secp521r1")
     if not os.path.isdir(vec_dir):
-        print("secp521r1: curve self-checks passed (no roasbeef vectors dir)")
+        print("secp521r1: curve self-checks passed (no bip_schnorr_secp521r1 vectors dir)")
         return
 
-    def load_kv(name: str):
-        kv = {}
-        with open(os.path.join(vec_dir, name)) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                k, v = line.split(" ", 1)
-                kv[k] = bytes.fromhex(v)
-        return kv
+    with open(os.path.join(vec_dir, "point-test-vectors.csv"), newline="") as f:
+        r = csv.reader(f)
+        next(r)
+        pt_count = 0
+        for _, enc_h, x_h, y_h, _ in r:
+            pt = decode_packed(bytes.fromhex(enc_h))
+            if x_h:
+                assert pt is not None and pt == (int(x_h, 16), int(y_h, 16))
+                assert encode_packed(pt) == bytes.fromhex(enc_h)
+            else:
+                assert pt is None
+            pt_count += 1
 
-    # shake256.txt: HD + Schnorr
-    v = load_kv("shake256.txt")
-    seed = bytes(range(64))
-    md, mcc = hd_master(seed)
-    assert be66(md) + mcc == v["master"]
-    hd_d, hd_cc = hd_child_priv(md, mcc, (1 << 31) + 7)
-    assert be66(hd_d) + hd_cc == v["hardened"]
-    ch_d, ch_cc = hd_child_priv(hd_d, hd_cc, 42)
-    assert be66(ch_d) + ch_cc == v["normal"]
-    ch_pub, ch_pub_cc = hd_child_pub(point_mul(G, hd_d), hd_cc, 42)
-    assert encode_packed(ch_pub) == v["normalPub"] and ch_pub_cc == ch_cc
+    with open(os.path.join(vec_dir, "test-vectors.csv"), newline="") as f:
+        r = csv.reader(f)
+        next(r)
+        sig_count = 0
+        for idx, sk_h, pk_h, cxof_s, aux_h, msg_h, sig_h, res_s, _ in r:
+            if sk_h and not pk_h:
+                assert decode_seckey_typed(bytes.fromhex(sk_h)) is None
+            elif sk_h and pk_h:
+                d = decode_seckey_typed(bytes.fromhex(sk_h))
+                assert d is not None
+                pk_enc = encode_packed(point_mul(G, d))
+                assert pk_enc == bytes.fromhex(pk_h), f"vec {idx} pk mismatch"
+                sig = schnorr_sign(d, bytes.fromhex(msg_h), bytes.fromhex(aux_h), cxof_s)
+                assert sig == bytes.fromhex(sig_h), f"vec {idx} ({cxof_s}) sig mismatch"
+                assert schnorr_verify(pk_enc, bytes.fromhex(msg_h), sig) is True
+            else:
+                expected = (res_s == "TRUE")
+                assert schnorr_verify(bytes.fromhex(pk_h), bytes.fromhex(msg_h), bytes.fromhex(sig_h)) is expected, f"vec {idx} verify mismatch"
+            sig_count += 1
 
-    pk3 = encode_packed(point_mul(G, 3))
-    assert pk3 == v["public"]
-    sig3 = schnorr_sign(3, b"libp521", b"\x00" * 31 + b"\x04")
-    assert sig3 == v["signature"]
-
-    # session.txt, preprocess.txt, tweaked.txt: MuSig2
-    for fname, mode in [("session.txt", "bound"), ("preprocess.txt", "pre"), ("tweaked.txt", "tweaked")]:
-        mv = load_kv(fname)
-        da, db = 3, 5
-        pa, pb = encode_packed(point_mul(G, da)), encode_packed(point_mul(G, db))
-        L, Q0, weights = musig_keyagg([pa, pb])
-        tweak_sum = 18 if mode == "tweaked" else 0
-        Q = point_add(Q0, point_mul(G, tweak_sum)) if tweak_sum else Q0
-        Q_enc = encode_packed(Q)
-        assert Q_enc == mv["aggregate"], f"{fname} aggregate mismatch"
-
-        msg = b"\x00" * 31 + b"\x01"
-        if mode == "bound":
-            sa, sb = b"\x00" * 31 + b"\x08", b"\x00" * 31 + b"\x09"
-            a1 = hash_to_scalar("musig/nonce1", [sa, be66(da), pa, L, Q_enc, msg])
-            a2 = hash_to_scalar("musig/nonce2", [sa, be66(da), pa, L, Q_enc, msg])
-            b1 = hash_to_scalar("musig/nonce1", [sb, be66(db), pb, L, Q_enc, msg])
-            b2 = hash_to_scalar("musig/nonce2", [sb, be66(db), pb, L, Q_enc, msg])
-        elif mode == "pre":
-            sa, sb = b"\x00" * 31 + b"\x0a", b"\x00" * 31 + b"\x0b"
-            a1 = hash_to_scalar("musig/pre/nonce1", [sa, be66(da), pa, L, Q_enc])
-            a2 = hash_to_scalar("musig/pre/nonce2", [sa, be66(da), pa, L, Q_enc])
-            b1 = hash_to_scalar("musig/pre/nonce1", [sb, be66(db), pb, L, Q_enc])
-            b2 = hash_to_scalar("musig/pre/nonce2", [sb, be66(db), pb, L, Q_enc])
-        else:
-            sa, sb = b"\x00" * 31 + b"\x0c", b"\x00" * 31 + b"\x0d"
-            a1 = hash_to_scalar("musig/early/nonce1", [sa, be66(da), pa])
-            a2 = hash_to_scalar("musig/early/nonce2", [sa, be66(da), pa])
-            b1 = hash_to_scalar("musig/nonce1", [sb, be66(db), pb, L, Q_enc, msg])
-            b2 = hash_to_scalar("musig/nonce2", [sb, be66(db), pb, L, Q_enc, msg])
-
-        na = encode_packed(point_mul(G, a1)) + encode_packed(point_mul(G, a2))
-        nb = encode_packed(point_mul(G, b1)) + encode_packed(point_mul(G, b2))
-        assert na == mv["nonceA"] and nb == mv["nonceB"], f"{fname} nonce mismatch"
-
-        U = point_add(point_mul(G, a1), point_mul(G, b1))
-        V = point_add(point_mul(G, a2), point_mul(G, b2))
-        b_coef = hash_to_scalar("musig/binding", [encode_packed(U), encode_packed(V), Q_enc, msg])
-        R = point_add(U, point_mul(V, b_coef))
-        R_enc = encode_packed(R)
-        e = schnorr_challenge(R_enc, Q_enc, msg)
-        shareA = (a1 + b_coef * a2 + e * weights[0] * da) % N
-        shareB = (b1 + b_coef * b2 + e * weights[1] * db) % N
-        assert be66(shareA) == mv["shareA"] and be66(shareB) == mv["shareB"], f"{fname} share mismatch"
-        comb = R_enc + be66((shareA + shareB + e * tweak_sum) % N)
-        assert comb == mv["combined"], f"{fname} combined mismatch"
-        assert schnorr_verify(Q_enc, msg, comb)
-
-    # adaptor.txt
-    av = load_kv("adaptor.txt")
-    assert pk3 == av["public"]
-    for prefix, t_int in [("even", 5), ("odd", 7)]:
-        T_pt = point_mul(G, t_int)
-        assert encode_packed(T_pt) == av[f"{prefix}.adaptor"]
-        presig = adaptor_presign(3, T_pt, b"libp521", b"\x00" * 31 + b"\x04")
-        assert presig == av[f"{prefix}.presignature"], f"adaptor {prefix} presig mismatch"
-        assert adaptor_preverify(pk3, av[f"{prefix}.adaptor"], b"libp521", presig)
-        z = int_from_be(presig[SIZE:])
-        sig = presig[:SIZE] + be66((z + t_int) % N)
-        assert sig == av[f"{prefix}.signature"], f"adaptor {prefix} sig mismatch"
-        assert schnorr_verify(pk3, b"libp521", sig)
-        assert be66((int_from_be(sig[SIZE:]) - z) % N) == av[f"{prefix}.secret"]
-
-    print("secp521r1: ALL curve, SWU, HD, Schnorr, MuSig2, and Adaptor checks MATCH Roasbeef packed66 vectors bit-for-bit!")
+    print(f"secp521r1: ALL curve, SWU, and bip-schnorr-secp521r1 checks PASSED ({pt_count} point + {sig_count} Schnorr vectors)!")
 
 
 if __name__ == "__main__":

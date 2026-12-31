@@ -107,20 +107,21 @@ int main(void) {
     msg64[0] ^= 1;
     CHECK(secp521r1_ecdsa_verify(ctx, &sig, msg64, &pk) == 0);
 
-    /* 3. Packed 66B (Roasbeef libp521/v4) + SEC1 67B/133B pubkey parse/serialize + x = 0 point! */
+    /* 3. Packed 66B (0x08..0x0B) + SEC1 67B/133B pubkey parse/serialize + x = 0 point! */
     outlen = sizeof(packed);
     CHECK(secp521r1_ec_pubkey_serialize(ctx, packed, &outlen, &pk, SECP521R1_EC_PACKED) == 1 && outlen == 66);
-    CHECK((packed[0] & 0x7e) == 0);
+    CHECK((packed[0] & 0xfcU) == 0x08U);
     CHECK(secp521r1_ec_pubkey_parse(ctx, &pk2, packed, 66) == 1);
     CHECK(secp521r1_ec_pubkey_cmp(ctx, &pk, &pk2) == 0);
 
-    /* Reject ANY nonzero bit among the 6 reserved zero bits (bits 6..1 of byte 0). */
+    /* Reject ANY invalid prefix among the 6 header bits (bits 7..2 != 000010). */
     {
-        unsigned int bit;
-        for (bit = 1; bit <= 6; bit++) {
+        unsigned int hdr;
+        for (hdr = 0; hdr < 256; hdr += 4) {
             unsigned char bad[66];
+            if (hdr == 0x08U) continue;
             memcpy(bad, packed, 66);
-            bad[0] ^= (unsigned char)(1U << bit);
+            bad[0] = (unsigned char)((packed[0] & 0x03U) | hdr);
             CHECK(secp521r1_ec_pubkey_parse(ctx, &pk2, bad, 66) == 0);
         }
     }
@@ -135,8 +136,10 @@ int main(void) {
     CHECK(secp521r1_ec_pubkey_parse(ctx, &pk2, uncomp, 133) == 1);
     CHECK(secp521r1_ec_pubkey_cmp(ctx, &pk, &pk2) == 0);
 
-    /* Special P-521 x = 0 valid curve point (all-zero 66-byte packed encoding!). */
+    /* Special P-521 x = 0 valid curve point (0x08 || 0x00^65); 0x00^66 is invalid! */
     memset(packed, 0, 66);
+    CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_x0, packed, 66) == 0);
+    packed[0] = 0x08U;
     CHECK(secp521r1_ec_pubkey_parse(ctx, &pk_x0, packed, 66) == 1);
     outlen = 66;
     CHECK(secp521r1_ec_pubkey_serialize(ctx, out, &outlen, &pk_x0, SECP521R1_EC_PACKED) == 1);
