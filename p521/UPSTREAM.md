@@ -8,9 +8,9 @@ Run `python3 p521/tools/check_upstream_sync.py` after any upstream rebase or che
 
 ## Reused Directly from `../src` (Unmodified)
 
-`p521/src` includes these 13 upstream headers directly or transitively via `-I../src`
+`p521/src` includes these 15 upstream headers directly or transitively via `-I../src`
 (plus `src/scratch.h` transitively from `src/scratch_impl.h`, shadowed via the shared
-`SECP256K1_SCRATCH_H` include guard by `p521/src/scratch.h` below — 14 total in the
+`SECP256K1_SCRATCH_H` include guard by `p521/src/scratch.h` below — 16 total in the
 include graph verified by `check_upstream_sync.py`):
 
 | Upstream path | `813a75e` git blob SHA-1 |
@@ -33,7 +33,7 @@ include graph verified by `check_upstream_sync.py`):
 
 ## Curve-Parameterized / Adapted Files in `p521/src`
 
-These files are adapted from upstream `813a75e` for NIST P-521 (`secp521r1`, $p = 2^{521} - 1$, $a = -3$, Roasbeef `libp521/v4` 66-byte packed `(x, y-parity)` encoding):
+These files are adapted from upstream `813a75e` for NIST P-521 (`secp521r1`, $p = 2^{521} - 1$, $a = -3$, bip-schnorr-secp521r1 typed 66-byte `(x, y-parity)` encoding `0x08..0x0B` and 131-byte Schnorr signatures `0x18..0x1F`; plus Anthropic `crypto-notes` `000002-fast-p521-p384`, `CC0-1.0 OR MIT`, for tangent doubling and the 11-point addition tree):
 
 | `p521/src` path | Upstream counterpart | `813a75e` git blob SHA-1 |
 |---|---|---|

@@ -1012,10 +1012,10 @@ static void p521_gej_add_ct(p521_gej *r, const p521_gej *a, const p521_gej *b) {
  * (Anthropic crypto-notes 000002, Chapter 3: sum + hsum levels).
  * Evaluates sum_{i=0}^{10} pts[i] in 65M + 14S with zero inversions and
  * projective scale randomization via nonzero z_blind (applied to level-1
- * cofactors so every intermediate from level 1 onward is Z-blinded).
+ * cofactors so every level-1 output onward is Z-blinded).
  *
- * Precondition: all inputs are finite, z_blind != 0, and no pair at any level
- * has equal x-coordinates (guaranteed in p521_ecmult_gen for 11x6x8 by the
+ * Precondition: all inputs are finite, z_blind != 0, and no x-collision can
+ * occur at any level (guaranteed in p521_ecmult_gen for 11x6x8 by the
  * Odd-Digit Lemma: see ecmult_gen_impl.h). */
 static P521_NOINLINE void p521_ge_sum_tree11(p521_gej *r, const p521_ge pts[11], const p521_fe *z_blind) {
     p521_fe lx[6], ly[6];

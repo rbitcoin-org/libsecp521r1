@@ -1,9 +1,14 @@
 > **Research Fork (`libsecp521r1`):** This repository extends upstream
 > `bitcoin-core/secp256k1` (unmodified under `src/` and `include/`) with a
 > high-assurance NIST P-521 (`secp521r1`) implementation under
-> [`p521/`](p521/README.md), building on **Roasbeef's**
-> [`libp521`](https://github.com/Roasbeef/libp521) `v4` `packed66` specification,
-> P-521 verification optimization techniques explored in **Jeff Gardner's**
+> [`p521/`](p521/README.md), implementing the **`bip-schnorr-secp521r1`** draft BIP
+> typed encodings, Schnorr signing, optional cXOFs,
+> and `BatchVerify`, **Anthropic's**
+> [`crypto-notes`](https://github.com/anthropics/crypto-notes) `000002`
+> addition trees and tangent-coordinate doubling, **Roasbeef's**
+> [`libp521`](https://github.com/Roasbeef/libp521) `v4` foundations for
+> ancillary modules, P-521 verification optimization techniques explored in
+> **Jeff Gardner's**
 > [`erskingardner/p521-schnorr`](https://github.com/erskingardner/p521-schnorr),
 > and Karatsuba field schedules, variable-base blinding, incomplete-addition
 > prefix bounds, and timing/coverage methodology adapted from **Erik Aronesty's**

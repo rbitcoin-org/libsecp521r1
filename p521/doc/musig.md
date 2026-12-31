@@ -1,14 +1,24 @@
-# `secp521r1` MuSig2 Module (`libp521/v4` `packed66`)
+# `secp521r1` MuSig2 Module (typed `packed66` + 131B Signatures)
 
 `p521/include/secp521r1_musig.h` implements MuSig2 over NIST P-521 (`secp521r1`)
-matching Roasbeef's `libp521/v4` `packed66` specification bit-for-bit (validated
-against vendored `session.txt`, `preprocess.txt`, and `tweaked.txt` vectors).
+with bip-schnorr-secp521r1 typed 66-byte public keys (`0x08..0x0B`), 131-byte output
+signatures (`0x18..0x1F`), and the tagged SHA-256 256-bit challenge hash
+(`"secp521r1-schnorr/challenge"`), while retaining `libp521/v4` length-framed
+SHAKE256 session/nonce derivation. Fixed-output KATs are checked in
+`p521/src/test_verify.c`.
+
+> **Security-proof caveat (`bip-schnorr-secp521r1`):** Formal MuSig2 security proofs
+> (including the black-box reduction of the MuSig2* optimization) assume a
+> challenge hash mapping to the full scalar group. At the time of writing, no
+> concrete attack against the 256-bit `bip-schnorr-secp521r1` challenge is known, but the
+> adapted security proof for `secp521r1` MuSig2 remains open.
 
 ## Key Design Differences vs BIP 327 (secp256k1)
 
-- **Full `(x, y)` `packed66` public keys:** Every public key and nonce component
-  is serialized as 66 bytes (`bit 7` = `y & 1`, `bits 6..1` = `0`, `bit 0` = `x[520]`).
-  No implicit even-`y` negation or x-only parity flipping is performed anywhere.
+- **Full `(x, y)` typed `packed66` public keys:** Every public key and nonce
+  component is serialized as 66 bytes (byte 0 = `0x08 | ((y & 1) << 1) | x[520]`,
+  bytes 1..65 = `x[1..65]`). No implicit even-`y` negation or x-only parity
+  flipping is performed anywhere.
 - **Length-framed SHAKE256 (`libp521/v4`):**
   `D(L, tag, in1, ...) = SHAKE256(F("libp521/v4") || F("SHAKE256") || F(tag) || U64_BE(L) || F(in1) || ...)`
   where `F(x) = U64_BE(len(x)) || x`, and `H(tag, ...) = int(D(66, tag, ...)) mod n`.
@@ -38,9 +48,9 @@ against vendored `session.txt`, `preprocess.txt`, and `tweaked.txt` vectors).
     keypair reproduces identical `(k1, k2)` and causes immediate secret-key recovery.
 - **No infinity sentinel in `packed66` aggregate nonces:**
   - Unlike secp256k1 (where `x = 0` is not on the curve, allowing `0x00*33` to serve as a
-    BIP 327 infinity sentinel), on NIST P-521 `(0, sqrt(b))` **is** a valid curve point whose
-    `packed66` encoding is `0x00*66`. Accordingly, `libp521/v4` `aggnonce` components and
-    effective `R` must be non-infinity points.
+    BIP 327 infinity sentinel), on NIST P-521 `(0, ±sqrt(b))` **is** a valid curve point
+    (typed encoding `0x08 || 0x00^65` or `0x0A || 0x00^65`, while `0x00^66` is invalid).
+    Accordingly, `aggnonce` components and effective `R` must be non-infinity points.
 - **Best-effort `secnonce` scrubbing, authenticated context binding & MUST NOT copy rule:**
   `secp521r1_musig_partial_sign` unconditionally zeroes the passed `secnonce`
   struct instance (via `secp256k1_memclear_explicit`) before validating other
@@ -56,9 +66,12 @@ against vendored `session.txt`, `preprocess.txt`, and `tweaked.txt` vectors).
   Note also that `msg != NULL && msglen == 0` selects bound mode for the empty
   message, whereas `msg == NULL && msglen == 0` selects preprocessed/early mode
   (`msg == NULL && msglen != 0` is rejected).
-- **Low-level API vs. stateful session wrappers:** Wire formats and transcript
-  derivations match Roasbeef's `libp521/v4` `packed66` specification bit-for-bit,
-  while the C API mirrors upstream `libsecp256k1`'s stateless low-level model:
+- **Low-level API vs. stateful session wrappers:** Session/nonce SHAKE256
+  transcript layouts and framing retain Roasbeef's `libp521/v4` design, while
+  point encodings (`0x08..0x0B`), final signatures (131-byte `0x18..0x1F`), and
+  the tagged SHA-256 256-bit challenge follow `bip-schnorr-secp521r1` (which
+  changes the SHAKE256 transcript input bytes relative to `libp521/v4`). The C
+  API mirrors upstream `libsecp256k1`'s stateless low-level model:
   - `secp521r1_musig_nonce_agg` sums the supplied pubnonces without stateful
     per-signer deduplication (callers enforcing one nonce pair per signer must
     track signer slots at the session layer).
@@ -69,4 +82,4 @@ against vendored `session.txt`, `preprocess.txt`, and `tweaked.txt` vectors).
     verify the final signature with `secp521r1_schnorrsig_verify` /
     `secp521r1_adaptor_preverify`.
 - **Adaptor signatures:** `secp521r1_musig_nonce_process` accepts an optional
-  adaptor point `T` (`R_eff = R + T`, `e = H("schnorr/challenge", [packed66(R_eff), packed66(Q), msg])`).
+  adaptor point `T` (`R_eff = R + T`, `e = int_from_bytes(SHA256_tagged("secp521r1-schnorr/challenge", packed66(R_eff) || packed66(Q) || msg))`).

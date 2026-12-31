@@ -1,8 +1,9 @@
 # `secp521r1` Silent Payments Module
 
 `p521/include/secp521r1_silentpayments.h` implements BIP 352-style Silent Payments
-over NIST P-521 (`secp521r1`) using full `(x, y)` `packed66` public keys and
-Roasbeef `libp521/v4` length-framed SHAKE256 domain separation.
+over NIST P-521 (`secp521r1`) using full `(x, y)` **typed `packed66`**
+public keys (`0x08..0x0B`; failed label serialization zero-fills `out66`, as
+`0x00^66` is unparseable) and length-framed SHAKE256 domain separation.
 
 ## Domain-Separated Hashes
 

@@ -82,7 +82,7 @@ static void p521_ecmult_gen(const p521_ecmult_gen_context *ecmult_gen_ctx, p521_
      * integers. The column L1 weight is W = (2^528 - 1) / 255 < 0.502*n < n,
      * so |A| + |B| < n lifts integer distinctness to mod n: zero x-collisions
      * can occur at any tree node. proj_blind seeds the level-1 cofactors so
-     * every tree intermediate from level 1 onward is projectively randomized. */
+     * every level-1 output onward is projectively randomized. */
     while (1) {
         uint32_t block;
         uint32_t bit_pos = comb_off;

@@ -717,6 +717,13 @@ static void test_protocols(const secp521r1_context *ctx) {
                 "7235df79a9b41d1945d8b687d17a39fbb727d7f9e7edd18b82e0d6833199f7c7"
                 "0f8d02c20c069daebcefbf6335a72d705fb6", 146);
             CHECK(memcmp(out146, want, 146) == 0);
+            /* Legacy codec 0x01 xpub MUST be rejected cleanly. */
+            {
+                secp521r1_hd_xpub bad_legacy_pub;
+                memcpy(legacy, out146, 146);
+                legacy[5] = 0x01U;
+                CHECK(secp521r1_hd_xpub_parse(ctx, &bad_legacy_pub, legacy) == 0);
+            }
             CHECK(secp521r1_hd_xpub_parse(ctx, &parsed_pub, out146) == 1);
             CHECK(secp521r1_hd_xpub_pubkey(ctx, &pk, &parsed_pub) == 1);
             CHECK(secp521r1_hd_key_id(ctx, id32, &pk) == 1);
@@ -741,6 +748,13 @@ static void test_protocols(const secp521r1_context *ctx) {
                 "97d96046095622c8365e3211098b94398f1b3c9aeb4e881bc77c3bacffeace79"
                 "a2c3919765367427bf8e70a679f5106c6d95", 146);
             CHECK(memcmp(out146, want, 146) == 0);
+            /* Legacy codec 0x01 xpub MUST be rejected cleanly. */
+            {
+                secp521r1_hd_xpub bad_legacy_pub;
+                memcpy(legacy, out146, 146);
+                legacy[5] = 0x01U;
+                CHECK(secp521r1_hd_xpub_parse(ctx, &bad_legacy_pub, legacy) == 0);
+            }
             CHECK(secp521r1_hd_xpub_parse(ctx, &parsed_pub, out146) == 1);
 
             CHECK(secp521r1_hd_derive_priv(ctx, &n, &h, 42U) == 1);
@@ -1928,15 +1942,15 @@ static void test_schnorr_batch_verify(const secp521r1_context *ctx) {
     CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, tmp_sigs, msg_ptrs, msg_lens, pk_ptrs, 1) == 0);
 
     /* Randomizer cancellation tests: s_a += delta, s_b -= delta (mod n) MUST be rejected!
-     * (Catches any bug where randomizers degenerate to 1 across same block, diff block, or diff chunk.) */
+     * Covers a_0=1 vs a_1 (0,1), two lanes in ChaCha block 0 (1,2), diff blocks (1,5), and diff chunks (1,20). */
     {
-        static const size_t pairs[3][2] = { { 0, 1 }, { 1, 5 }, { 1, 20 } };
+        static const size_t pairs[4][2] = { { 0, 1 }, { 1, 2 }, { 1, 5 }, { 1, 20 } };
         size_t pi, k;
         unsigned char delta[66], neg_delta[66], sa[66], sb[66];
         set_small_be66(delta, 0x1234567U);
         memcpy(neg_delta, delta, 66);
         CHECK(secp521r1_ec_seckey_negate(ctx, neg_delta) == 1);
-        for (pi = 0; pi < 3; pi++) {
+        for (pi = 0; pi < 4; pi++) {
             size_t a = pairs[pi][0];
             size_t b = pairs[pi][1];
             for (k = 0; k < 64; k++) {

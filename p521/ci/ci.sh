@@ -167,7 +167,7 @@ p521_compile $P521_ALL_CFLAGS $P521_MODS -DSECP521R1_STATIC -Iinclude -I../inclu
     src/test_link.c "$B/libsecp521r1.a" -o "$B/test_link${EXE}"
 $WRAPPER_CMD "./$B/test_link${EXE}"
 
-# 2. Build and run unit tests (core arithmetic, Wycheproof/Roasbeef/module API, exhaustive, small-order).
+# 2. Build and run unit tests (core arithmetic, Wycheproof/bip-schnorr-secp521r1/module API, exhaustive, small-order).
 CORE_CNT=64
 EX_ORD=17
 if [ -n "$WRAPPER_CMD" ]; then
