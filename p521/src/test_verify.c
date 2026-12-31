@@ -1794,6 +1794,200 @@ static void test_negative_and_boundary_apis(secp521r1_context *ctx) {
     printf("  Negative and boundary API checks PASSED.\n");
 }
 
+/* 3c. bip-schnorr-secp521r1 BatchVerify tests (n=0,1,2,3,16,64, mixed/empty msgs, duplicates,
+ *     single-entry corruptions, multi-chunk & NULL scratch fallback, static ctx, illegal args). */
+static void test_schnorr_batch_verify(const secp521r1_context *ctx) {
+    static unsigned char sigs[64][131], msgs[64][48];
+    static secp521r1_pubkey pks[64];
+    const unsigned char *sig_ptrs[64], *msg_ptrs[64], *tmp_sigs[64], *tmp_msgs[64];
+    size_t msg_lens[64], tmp_lens[64];
+    const secp521r1_pubkey *pk_ptrs[64], *tmp_pks[64];
+    secp521r1_scratch_space *sc_big, *sc_small, *sc_tiny;
+    static const size_t sizes[6] = { 0, 1, 2, 3, 16, 64 };
+    unsigned char bad[131], bad2[131], n_bytes[66];
+    const unsigned char empty_dummy[1] = { 0 };
+    size_t i, si;
+    int illegal_cnt = 0;
+
+    hex_to_bytes(n_bytes,
+        "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "fffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409", 66);
+
+    sc_big = secp521r1_scratch_space_create(ctx, 512U * 1024U);
+    sc_small = secp521r1_scratch_space_create(ctx, 16U * 1024U);
+    sc_tiny = secp521r1_scratch_space_create(ctx, 512U);
+    CHECK(sc_big != NULL && sc_small != NULL && sc_tiny != NULL);
+
+    for (i = 0; i < 64; i++) {
+        unsigned char sk[66], aux[32];
+        secp521r1_keypair kp;
+        size_t j;
+        /* Include duplicates at index 10 == index 1 and mixed message lengths incl. 0. */
+        if (i == 10) {
+            memcpy(sigs[i], sigs[1], 131);
+            memcpy(msgs[i], msgs[1], 48);
+            pks[i] = pks[1];
+            msg_lens[i] = msg_lens[1];
+        } else {
+            set_small_be66(sk, (unsigned int)(i * 19 + 3));
+            CHECK(secp521r1_keypair_create(ctx, &kp, sk) == 1);
+            CHECK(secp521r1_keypair_pub(ctx, &pks[i], &kp) == 1);
+            for (j = 0; j < 32; j++) aux[j] = (unsigned char)(i ^ (j * 5 + 1));
+            for (j = 0; j < 48; j++) msgs[i][j] = (unsigned char)(i * 13 + j * 7);
+            if (i == 0 || i == 7) {
+                msg_lens[i] = 0;
+            } else {
+                msg_lens[i] = (i * 11) % 48;
+                if (msg_lens[i] == 0) msg_lens[i] = 17;
+            }
+            if (i == 0) {
+                CHECK(secp521r1_schnorrsig_sign(ctx, sigs[i], NULL, 0, &kp, aux) == 1);
+            } else if (i == 7) {
+                CHECK(secp521r1_schnorrsig_sign(ctx, sigs[i], empty_dummy, 0, &kp, aux) == 1);
+            } else {
+                CHECK(secp521r1_schnorrsig_sign(ctx, sigs[i], msgs[i], msg_lens[i], &kp, aux) == 1);
+            }
+        }
+        sig_ptrs[i] = sigs[i];
+        msg_ptrs[i] = (i == 0) ? NULL : ((i == 7) ? empty_dummy : msgs[i]);
+        pk_ptrs[i] = &pks[i];
+    }
+
+    /* n = 0 with NULL arrays returns 1. */
+    CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, NULL, NULL, NULL, NULL, 0) == 1);
+    CHECK(secp521r1_schnorrsig_verify_batch(secp521r1_context_static, NULL, NULL, NULL, NULL, NULL, 0) == 1);
+
+    /* Valid batches across sizes, scratch modes, and static context. */
+    for (si = 0; si < 6; si++) {
+        size_t n = sizes[si];
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, sig_ptrs, msg_ptrs, msg_lens, pk_ptrs, n) == 1);
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_small, sig_ptrs, msg_ptrs, msg_lens, pk_ptrs, n) == 1);
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_tiny, sig_ptrs, msg_ptrs, msg_lens, pk_ptrs, n) == 1);
+        CHECK(secp521r1_schnorrsig_verify_batch(ctx, NULL, sig_ptrs, msg_ptrs, msg_lens, pk_ptrs, n) == 1);
+        CHECK(secp521r1_schnorrsig_verify_batch(secp521r1_context_static, sc_big, sig_ptrs, msg_ptrs, msg_lens, pk_ptrs, n) == 1);
+    }
+
+    /* Single corrupted entry at start (0), mid (15), and end (63) across failure classes. */
+    {
+        static const size_t positions[3] = { 0, 15, 63 };
+        size_t pi, k;
+        for (pi = 0; pi < 3; pi++) {
+            size_t pos = positions[pi];
+            int mode;
+            for (mode = 0; mode < 8; mode++) {
+                for (k = 0; k < 64; k++) {
+                    tmp_sigs[k] = sig_ptrs[k];
+                    tmp_msgs[k] = msg_ptrs[k];
+                    tmp_lens[k] = msg_lens[k];
+                    tmp_pks[k] = pk_ptrs[k];
+                }
+                memcpy(bad, sigs[pos], 131);
+                if (mode == 0) {
+                    bad[130] ^= 0x01U; /* flip s bit */
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 1) {
+                    bad[0] ^= 0x02U; /* flip R y-parity bit */
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 2) {
+                    bad[65] ^= 0x01U; /* flip x(R) */
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 3) {
+                    /* off-curve R: x = 3 */
+                    bad[0] = 0x18U;
+                    memset(bad + 1, 0, 64);
+                    bad[65] = 0x03U;
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 4) {
+                    /* s == n */
+                    bad[0] = (unsigned char)((bad[0] & 0xfbU) | ((n_bytes[0] & 1U) << 2));
+                    memcpy(bad + 66, n_bytes + 1, 65);
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 5) {
+                    /* bad header byte */
+                    bad[0] = 0x08U;
+                    tmp_sigs[pos] = bad;
+                } else if (mode == 6) {
+                    /* swapped message */
+                    size_t other = (pos + 1) % 64;
+                    tmp_msgs[pos] = msg_ptrs[other];
+                    tmp_lens[pos] = msg_lens[other];
+                } else {
+                    /* wrong pubkey */
+                    tmp_pks[pos] = pk_ptrs[(pos + 1) % 64];
+                }
+                CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, tmp_sigs, tmp_msgs, tmp_lens, tmp_pks, 64) == 0);
+                CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_small, tmp_sigs, tmp_msgs, tmp_lens, tmp_pks, 64) == 0);
+                CHECK(secp521r1_schnorrsig_verify_batch(ctx, NULL, tmp_sigs, tmp_msgs, tmp_lens, tmp_pks, 64) == 0);
+            }
+        }
+    }
+    /* Single invalid signature (n = 1). */
+    memcpy(bad, sigs[0], 131);
+    bad[130] ^= 0x01U;
+    tmp_sigs[0] = bad;
+    CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, tmp_sigs, msg_ptrs, msg_lens, pk_ptrs, 1) == 0);
+
+    /* Randomizer cancellation tests: s_a += delta, s_b -= delta (mod n) MUST be rejected!
+     * (Catches any bug where randomizers degenerate to 1 across same block, diff block, or diff chunk.) */
+    {
+        static const size_t pairs[3][2] = { { 0, 1 }, { 1, 5 }, { 1, 20 } };
+        size_t pi, k;
+        unsigned char delta[66], neg_delta[66], sa[66], sb[66];
+        set_small_be66(delta, 0x1234567U);
+        memcpy(neg_delta, delta, 66);
+        CHECK(secp521r1_ec_seckey_negate(ctx, neg_delta) == 1);
+        for (pi = 0; pi < 3; pi++) {
+            size_t a = pairs[pi][0];
+            size_t b = pairs[pi][1];
+            for (k = 0; k < 64; k++) {
+                tmp_sigs[k] = sig_ptrs[k];
+            }
+            memcpy(bad, sigs[a], 131);
+            memcpy(bad2, sigs[b], 131);
+            sa[0] = (unsigned char)((bad[0] >> 2) & 0x01U);
+            memcpy(sa + 1, bad + 66, 65);
+            sb[0] = (unsigned char)((bad2[0] >> 2) & 0x01U);
+            memcpy(sb + 1, bad2 + 66, 65);
+            CHECK(secp521r1_ec_seckey_tweak_add(ctx, sa, delta) == 1);
+            CHECK(secp521r1_ec_seckey_tweak_add(ctx, sb, neg_delta) == 1);
+            bad[0] = (unsigned char)((bad[0] & 0xfbU) | ((sa[0] & 0x01U) << 2));
+            memcpy(bad + 66, sa + 1, 65);
+            bad2[0] = (unsigned char)((bad2[0] & 0xfbU) | ((sb[0] & 0x01U) << 2));
+            memcpy(bad2 + 66, sb + 1, 65);
+            tmp_sigs[a] = bad;
+            tmp_sigs[b] = bad2;
+            CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, tmp_sigs, msg_ptrs, msg_lens, pk_ptrs, 64) == 0);
+            CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_small, tmp_sigs, msg_ptrs, msg_lens, pk_ptrs, 64) == 0);
+            CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_tiny, tmp_sigs, msg_ptrs, msg_lens, pk_ptrs, 64) == 0);
+        }
+    }
+
+    /* Illegal-argument callback checks (strict C89 constant initializers). */
+    {
+        secp521r1_context *tmp_ctx = secp521r1_context_clone(ctx);
+        const unsigned char *null_msg[2];
+        size_t nonzero_len[2];
+        const unsigned char *null_sig[2];
+        null_msg[0] = NULL; null_msg[1] = msgs[1];
+        nonzero_len[0] = 4; nonzero_len[1] = msg_lens[1];
+        null_sig[0] = NULL; null_sig[1] = sigs[1];
+        CHECK(tmp_ctx != NULL);
+        secp521r1_context_set_illegal_callback(tmp_ctx, counting_illegal_cb, &illegal_cnt);
+        CHECK(secp521r1_schnorrsig_verify_batch(tmp_ctx, sc_big, NULL, msg_ptrs, msg_lens, pk_ptrs, 2) == 0);
+        CHECK(illegal_cnt == 1);
+        CHECK(secp521r1_schnorrsig_verify_batch(tmp_ctx, sc_big, null_sig, msg_ptrs, msg_lens, pk_ptrs, 2) == 0);
+        CHECK(illegal_cnt == 2);
+        CHECK(secp521r1_schnorrsig_verify_batch(tmp_ctx, sc_big, sig_ptrs, null_msg, nonzero_len, pk_ptrs, 2) == 0);
+        CHECK(illegal_cnt == 3);
+        secp521r1_context_destroy(tmp_ctx);
+    }
+
+    secp521r1_scratch_space_destroy(ctx, sc_big);
+    secp521r1_scratch_space_destroy(ctx, sc_small);
+    secp521r1_scratch_space_destroy(ctx, sc_tiny);
+    printf("  bip-schnorr-secp521r1 BatchVerify (n=0..64, chunked, fallback, corruptions, illegal args) PASSED.\n");
+}
+
 int main(void) {
     secp521r1_context *ctx;
     unsigned char seed32[32];
@@ -1810,6 +2004,7 @@ int main(void) {
     test_ecdsa_nonce_retry(ctx);
     test_wycheproof_ecdh(ctx);
     test_schnorr_vectors(ctx);
+    test_schnorr_batch_verify(ctx);
     test_protocols(ctx);
     test_silentpayments(ctx);
     test_ellsq(ctx);

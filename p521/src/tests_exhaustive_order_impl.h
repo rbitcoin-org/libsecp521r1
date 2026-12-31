@@ -251,6 +251,37 @@ static void ex_test_ecdsa_schnorr(const secp521r1_context *ctx) {
     CHECK_EX(schnorr_ok > 0, "ex schnorr non-zero count", schnorr_ok);
     CHECK_EX(ecdsa_ok > 0, "ex ecdsa non-zero count", ecdsa_ok);
     CHECK_EX(rsig_ok > 0, "ex rsig non-zero count", rsig_ok);
+
+    /* Exercise bip-schnorr-secp521r1 BatchVerify (EXHAUSTIVE_TEST_ORDER randomizer path). */
+    {
+        unsigned char bsk[4][66], bmsg[4][16], bsig[4][131];
+        secp521r1_pubkey bpk[4];
+        const unsigned char *bsig_p[4], *bmsg_p[4];
+        size_t bmsg_l[4];
+        const secp521r1_pubkey *bpk_p[4];
+        secp521r1_scratch_space *bsc = secp521r1_scratch_space_create(ctx, 65536);
+        int bi;
+        CHECK_EX(bsc != NULL, "ex batch scratch", 0);
+        for (bi = 0; bi < 4; bi++) {
+            secp521r1_keypair kp;
+            int nonce_k = (bi % (EXHAUSTIVE_TEST_ORDER - 1)) + 1;
+            secp521r1_schnorrsig_extraparams ep = SECP521R1_SCHNORRSIG_EXTRAPARAMS_INIT;
+            ex_scalar_bytes(bsk[bi], (bi % (EXHAUSTIVE_TEST_ORDER - 1)) + 1);
+            CHECK_EX(secp521r1_keypair_create(ctx, &kp, bsk[bi]) == 1, "ex batch kp", bi);
+            CHECK_EX(secp521r1_keypair_pub(ctx, &bpk[bi], &kp) == 1, "ex batch pk", bi);
+            memset(bmsg[bi], (unsigned char)(bi + 1), sizeof(bmsg[bi]));
+            ep.noncefp = ex_schnorr_nonce_smallint;
+            ep.ndata = &nonce_k;
+            CHECK_EX(secp521r1_schnorrsig_sign_custom(ctx, bsig[bi], bmsg[bi], sizeof(bmsg[bi]), &kp, &ep) == 1, "ex batch sign", bi);
+            bsig_p[bi] = bsig[bi];
+            bmsg_p[bi] = bmsg[bi];
+            bmsg_l[bi] = sizeof(bmsg[bi]);
+            bpk_p[bi] = &bpk[bi];
+        }
+        CHECK_EX(secp521r1_schnorrsig_verify_batch(ctx, bsc, bsig_p, bmsg_p, bmsg_l, bpk_p, 4) == 1, "ex batch valid", 0);
+        CHECK_EX(secp521r1_schnorrsig_verify_batch(ctx, NULL, bsig_p, bmsg_p, bmsg_l, bpk_p, 4) == 1, "ex batch fallback", 0);
+        secp521r1_scratch_space_destroy(ctx, bsc);
+    }
 }
 
 static void ex_test_modules(const secp521r1_context *ctx) {

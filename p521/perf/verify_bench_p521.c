@@ -15,6 +15,7 @@
 #define COUNT 64
 
 void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int rounds);
+void bench_verify_p521_schnorr_batch(struct verify_bench_result *out, int iters, int rounds);
 void bench_verify_p521_ecdsa(struct verify_bench_result *out, int iters, int rounds);
 
 void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int rounds) {
@@ -76,6 +77,83 @@ void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int r
         out->both_ns = bench_min(out->both_ns, (double)(t3 - t2) / ((double)iters * COUNT));
     }
     if (sink != rounds * iters * COUNT * 4) out->ok = 0;
+    secp521r1_context_destroy(ctx);
+}
+
+void bench_verify_p521_schnorr_batch(struct verify_bench_result *out, int iters, int rounds) {
+    static unsigned char pk[COUNT][66], sig[COUNT][131], msg[COUNT][32];
+    static secp521r1_pubkey keys[COUNT];
+    static const unsigned char *sig_ptrs[COUNT], *msg_ptrs[COUNT];
+    static size_t msg_lens[COUNT];
+    static const secp521r1_pubkey *key_ptrs[COUNT];
+    secp521r1_context *ctx = secp521r1_context_create(SECP521R1_CONTEXT_NONE);
+    secp521r1_scratch_space *scratch = secp521r1_scratch_space_create(secp521r1_context_static, 512U * 1024U);
+    int i, j, k, sink = 0;
+
+    out->ok = (scratch != NULL);
+    for (i = 0; i < COUNT; i++) {
+        unsigned char sk[66], aux[32];
+        secp521r1_keypair kp;
+        secp521r1_pubkey p;
+        size_t outlen = 66;
+        memset(sk, 0, sizeof(sk));
+        for (j = 1; j < 66; j++) sk[j] = (unsigned char)(i * 37 + j * 11 + 1);
+        for (j = 0; j < 32; j++) {
+            msg[i][j] = (unsigned char)(i * 13 + j * 7);
+            aux[j] = (unsigned char)(i + j);
+        }
+        sig_ptrs[i] = sig[i];
+        msg_ptrs[i] = msg[i];
+        msg_lens[i] = 32;
+        key_ptrs[i] = &keys[i];
+        if (!secp521r1_keypair_create(ctx, &kp, sk) ||
+            !secp521r1_keypair_pub(ctx, &p, &kp) ||
+            !secp521r1_ec_pubkey_serialize(ctx, pk[i], &outlen, &p, SECP521R1_EC_PACKED) ||
+            outlen != 66 ||
+            !secp521r1_schnorrsig_sign(ctx, sig[i], msg[i], 32, &kp, aux) ||
+            !secp521r1_ec_pubkey_parse(secp521r1_context_static, &keys[i], pk[i], 66)) {
+            out->ok = 0;
+        }
+    }
+    if (out->ok && !secp521r1_schnorrsig_verify_batch(secp521r1_context_static, scratch, sig_ptrs, msg_ptrs, msg_lens, key_ptrs, COUNT)) {
+        out->ok = 0;
+    }
+    if (out->ok) {
+        unsigned char bad[131];
+        memcpy(bad, sig[COUNT - 1], 131);
+        bad[130] ^= 1;
+        sig_ptrs[COUNT - 1] = bad;
+        if (secp521r1_schnorrsig_verify_batch(secp521r1_context_static, scratch, sig_ptrs, msg_ptrs, msg_lens, key_ptrs, COUNT)) {
+            out->ok = 0;
+        }
+        sig_ptrs[COUNT - 1] = sig[COUNT - 1];
+    }
+    out->parse_ns = out->verify_ns = out->both_ns = 1e30;
+    for (k = 0; k < rounds && out->ok; k++) {
+        int64_t t0, t1, t2, t3;
+        secp521r1_pubkey tmp[COUNT];
+        const secp521r1_pubkey *tmp_ptrs[COUNT];
+        for (i = 0; i < COUNT; i++) tmp_ptrs[i] = &tmp[i];
+        t0 = bench_now_ns();
+        for (j = 0; j < iters; j++) {
+            for (i = 0; i < COUNT; i++) sink += secp521r1_ec_pubkey_parse(secp521r1_context_static, &tmp[i], pk[i], 66);
+        }
+        t1 = bench_now_ns();
+        for (j = 0; j < iters; j++) {
+            sink += secp521r1_schnorrsig_verify_batch(secp521r1_context_static, scratch, sig_ptrs, msg_ptrs, msg_lens, key_ptrs, COUNT) * COUNT;
+        }
+        t2 = bench_now_ns();
+        for (j = 0; j < iters; j++) {
+            for (i = 0; i < COUNT; i++) sink += secp521r1_ec_pubkey_parse(secp521r1_context_static, &tmp[i], pk[i], 66);
+            sink += secp521r1_schnorrsig_verify_batch(secp521r1_context_static, scratch, sig_ptrs, msg_ptrs, msg_lens, tmp_ptrs, COUNT) * COUNT;
+        }
+        t3 = bench_now_ns();
+        out->parse_ns = bench_min(out->parse_ns, (double)(t1 - t0) / ((double)iters * COUNT));
+        out->verify_ns = bench_min(out->verify_ns, (double)(t2 - t1) / ((double)iters * COUNT));
+        out->both_ns = bench_min(out->both_ns, (double)(t3 - t2) / ((double)iters * COUNT));
+    }
+    if (sink != rounds * iters * COUNT * 4) out->ok = 0;
+    secp521r1_scratch_space_destroy(secp521r1_context_static, scratch);
     secp521r1_context_destroy(ctx);
 }
 

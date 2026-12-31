@@ -14,9 +14,10 @@
 
 void bench_verify_secp256k1(struct verify_bench_result *out, int iters, int rounds);
 void bench_verify_p521_schnorr(struct verify_bench_result *out, int iters, int rounds);
+void bench_verify_p521_schnorr_batch(struct verify_bench_result *out, int iters, int rounds);
 void bench_verify_p521_ecdsa(struct verify_bench_result *out, int iters, int rounds);
 
-#define ROWS 3
+#define ROWS 4
 
 static int parse_pos_int(const char *s, const char *label, long max_val) {
     char *end = NULL;
@@ -38,6 +39,7 @@ int main(int argc, char **argv) {
     static const char *name[ROWS] = {
         "secp256k1 (BIP 340)",
         "secp521r1 (Schnorr)",
+        "secp521r1 (Batch-64)",
         "secp521r1 (ECDSA)"
     };
     int iters, rounds;
@@ -52,7 +54,8 @@ int main(int argc, char **argv) {
 
     bench_verify_secp256k1(&r[0], iters, rounds);
     bench_verify_p521_schnorr(&r[1], iters, rounds);
-    bench_verify_p521_ecdsa(&r[2], iters, rounds);
+    bench_verify_p521_schnorr_batch(&r[2], iters, rounds);
+    bench_verify_p521_ecdsa(&r[3], iters, rounds);
     for (i = 0; i < ROWS; i++) {
         if (r[i].ok == 0) {
             fprintf(stderr, "SELF-TEST FAILED for %s: timings are not valid\n", name[i]);

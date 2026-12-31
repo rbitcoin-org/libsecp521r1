@@ -131,6 +131,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                     if (secp521r1_ec_pubkey_parse(fuzz_ctx, &adaptor_pk, buf + 66, 66)) {
                         int a_ok = secp521r1_adaptor_preverify(fuzz_ctx, buf + 132, buf + 263, len - 263, &pk, &adaptor_pk);
                         FUZZ_CHECK(a_ok == 0 || a_ok == 1);
+                        {
+                            /* Exercise BatchVerify (n=2) and check agreement with single verify. */
+                            const unsigned char *bsigs[2];
+                            const unsigned char *bmsgs[2];
+                            size_t blens[2];
+                            const secp521r1_pubkey *bpks[2];
+                            secp521r1_scratch_space *sc = secp521r1_scratch_space_create(fuzz_ctx, 32768);
+                            int b_ok, s2_ok;
+                            bsigs[0] = buf + 132; bsigs[1] = buf + 132;
+                            bmsgs[0] = buf + 263; bmsgs[1] = buf + 263;
+                            blens[0] = len - 263; blens[1] = len - 263;
+                            bpks[0] = &pk; bpks[1] = &adaptor_pk;
+                            FUZZ_CHECK(sc != NULL);
+                            s2_ok = secp521r1_schnorrsig_verify(fuzz_ctx, buf + 132, buf + 263, len - 263, &adaptor_pk);
+                            b_ok = secp521r1_schnorrsig_verify_batch(fuzz_ctx, sc, bsigs, bmsgs, blens, bpks, 2);
+                            FUZZ_CHECK(b_ok == (s_ok && s2_ok));
+                            secp521r1_scratch_space_destroy(fuzz_ctx, sc);
+                        }
                     }
                 }
             }
@@ -151,6 +169,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                         ep.ndata = (void *)(buf + 66);
                         FUZZ_CHECK(secp521r1_schnorrsig_sign_custom(fuzz_ctx, sig131, buf + 98, len - 98, &kp, &ep) == 1);
                         FUZZ_CHECK(secp521r1_schnorrsig_verify(fuzz_ctx, sig131, buf + 98, len - 98, &pk) == 1);
+                        /* Also fuzz BatchVerify accept + mutated-reject paths on valid signed sigs. */
+                        {
+                            unsigned char sig_mut[131];
+                            const unsigned char *bsigs[2];
+                            const unsigned char *bmsgs[2];
+                            size_t blens[2];
+                            const secp521r1_pubkey *bpks[2];
+                            secp521r1_scratch_space *sc = secp521r1_scratch_space_create(fuzz_ctx, 32768);
+                            bsigs[0] = sig131; bsigs[1] = sig131;
+                            bmsgs[0] = buf + 98; bmsgs[1] = buf + 98;
+                            blens[0] = len - 98; blens[1] = len - 98;
+                            bpks[0] = &pk; bpks[1] = &pk;
+                            FUZZ_CHECK(sc != NULL);
+                            FUZZ_CHECK(secp521r1_schnorrsig_verify_batch(fuzz_ctx, sc, bsigs, bmsgs, blens, bpks, 2) == 1);
+                            memcpy(sig_mut, sig131, 131);
+                            sig_mut[buf[67] % 131U] ^= (unsigned char)(1U << (buf[68] & 7U));
+                            bsigs[1] = sig_mut;
+                            FUZZ_CHECK(secp521r1_schnorrsig_verify_batch(fuzz_ctx, sc, bsigs, bmsgs, blens, bpks, 2) == 0);
+                            secp521r1_scratch_space_destroy(fuzz_ctx, sc);
+                        }
                     }
                 }
             }

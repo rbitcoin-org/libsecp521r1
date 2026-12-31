@@ -22,6 +22,7 @@
 #include "hash_impl.h"
 #include "shake256_impl.h"
 #include "sha512_impl.h"
+#include "chacha20.h"
 #include "scratch.h"
 #include "scratch_impl.h"
 #include "ecmult_impl.h"
