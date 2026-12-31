@@ -562,8 +562,23 @@ static void run_group_tests(void) {
         p521_ge_set_gej(&p1, &r1);
         CHECK(p521_ge_eq_var(&p1, &p3));
 
-        random_fe_non_zero(&z);
-        p521_gej_rescale(&p1j, &z);
+        /* Also exercise p521_gej_add_ct degenerate branch (x1 != x2, y1 == -y2) with random Zs. */
+        {
+            p521_gej p2j, rct;
+            p521_fe z2;
+            p521_gej_set_ge(&p2j, &p2);
+            p521_gej_add_ct(&rct, &p1j, &p2j);
+            p521_ge_set_gej_var(&p1, &rct);
+            CHECK(p521_ge_eq_var(&p1, &p3));
+            random_fe_non_zero(&z);
+            random_fe_non_zero(&z2);
+            p521_gej_rescale(&p1j, &z);
+            p521_gej_rescale(&p2j, &z2);
+            p521_gej_add_ct(&rct, &p1j, &p2j);
+            p521_ge_set_gej_var(&p1, &rct);
+            CHECK(p521_ge_eq_var(&p1, &p3));
+        }
+
         p521_gej_add_ge(&r1, &p1j, &p2);
         p521_gej_add_ge_var(&r2, &p1j, &p2, NULL);
         CHECK(p521_gej_eq_var(&r1, &r2));
@@ -640,9 +655,115 @@ static void run_group_tests(void) {
             p521_gej_add_ge(&res_ct, &infj, &p1);
             p521_ge_set_gej_var(&p2, &res_ct);
             CHECK(p521_ge_eq_var(&p2, &p1));
+
+            /* Unified CT Jacobian-Jacobian addition: P+Q, P+P, P+(-P), O+Q, P+O, O+O, aliasing */
+            p521_gej_add_ct(&res_ct, &aj, &bj);
+            p521_gej_add_var(&res_var, &aj, &bj, NULL);
+            CHECK(p521_gej_eq_var(&res_ct, &res_var));
+            res_jj = aj;
+            p521_gej_add_ct(&res_jj, &res_jj, &bj); /* r == a */
+            CHECK(p521_gej_eq_var(&res_jj, &res_var));
+            res_jj = bj;
+            p521_gej_add_ct(&res_jj, &aj, &res_jj); /* r == b */
+            CHECK(p521_gej_eq_var(&res_jj, &res_var));
+            p521_gej_add_ct(&res_ct, &aj, &aj); /* P + P */
+            p521_gej_double(&res_jj, &aj);
+            CHECK(p521_gej_eq_var(&res_ct, &res_jj));
+            res_jj = aj;
+            p521_gej_add_ct(&res_jj, &res_jj, &res_jj); /* r == a == b */
+            CHECK(p521_gej_eq_var(&res_jj, &res_ct));
+            p521_gej_set_ge(&bj, &neg_a);
+            random_fe_non_zero(&z);
+            p521_gej_rescale(&bj, &z);
+            p521_gej_add_ct(&res_ct, &aj, &bj); /* P + (-P) == O */
+            CHECK(p521_gej_is_infinity(&res_ct));
+            p521_gej_add_ct(&res_ct, &infj, &aj); /* O + P == P */
+            CHECK(p521_gej_eq_var(&res_ct, &aj));
+            p521_gej_add_ct(&res_ct, &aj, &infj); /* P + O == P */
+            CHECK(p521_gej_eq_var(&res_ct, &aj));
+            p521_gej_add_ct(&res_ct, &infj, &infj); /* O + O == O */
+            CHECK(p521_gej_is_infinity(&res_ct));
         }
     }
-    printf("  group (a = -3, x = 0, degenerate Brier-Joye) tests passed.\n");
+
+    /* 5. Tangent-coordinate repeated doubling (count = 0..10, including G, -G, O, random Z). */
+    {
+        p521_ge neg_g;
+        p521_ge_neg(&neg_g, &g);
+        for (iter = 0; iter < 16; iter++) {
+            p521_gej base, ref, got;
+            p521_fe z;
+            int count, s;
+            if (iter == 0) {
+                p521_gej_set_ge(&base, &g);
+            } else if (iter == 1) {
+                p521_gej_set_ge(&base, &neg_g);
+            } else if (iter == 2) {
+                base = infj;
+            } else {
+                p521_gej_set_ge(&base, &g);
+                for (s = 0; s < iter; s++) {
+                    p521_gej_double(&base, &base);
+                    p521_gej_add_ge(&base, &base, &g);
+                }
+                random_fe_non_zero(&z);
+                p521_gej_rescale(&base, &z);
+            }
+            for (count = 0; count <= 10; count++) {
+                ref = base;
+                for (s = 0; s < count; s++) {
+                    p521_gej_double(&ref, &ref);
+                }
+                got = base;
+                p521_gej_tangent_double_n(&got, count);
+                CHECK(p521_gej_eq_var(&got, &ref));
+            }
+        }
+    }
+
+    /* 6. 11-point common-denominator symmetric addition tree vs reference loop
+     *    (with random nonzero projective blind and max-magnitude inputs under VERIFY). */
+    {
+        p521_ge pts[11];
+        p521_gej ref, got, cur;
+        p521_fe z_blind;
+        int k;
+        p521_gej_set_ge(&cur, &g);
+        for (iter = 0; iter < 16; iter++) {
+            p521_gej_set_infinity(&ref);
+            for (k = 0; k < 11; k++) {
+                p521_gej_double(&cur, &cur);
+                p521_gej_add_ge(&cur, &cur, &g);
+                p521_ge_set_gej_var(&pts[k], &cur);
+                if (((iter >> (k & 3)) & 1) != 0) {
+                    p521_ge_neg(&pts[k], &pts[k]);
+                }
+                p521_gej_add_ge_var(&ref, &ref, &pts[k], NULL);
+            }
+            if (iter == 0) {
+                z_blind = p521_fe_one;
+            } else {
+                random_fe_non_zero(&z_blind);
+            }
+            if (iter == 1) {
+                /* Exercise max-magnitude inputs (x mag 4, y mag 3) via 0 == 2*p mod p. */
+                for (k = 0; k < 11; k++) {
+                    p521_fe zmag;
+                    p521_fe_normalize_weak(&pts[k].x);
+                    p521_fe_normalize_weak(&pts[k].y);
+                    p521_fe_get_bounds(&zmag, 1);
+                    p521_fe_add(&pts[k].x, &zmag);
+                    p521_fe_add(&pts[k].x, &zmag);
+                    p521_fe_add(&pts[k].x, &zmag);
+                    p521_fe_add(&pts[k].y, &zmag);
+                    p521_fe_add(&pts[k].y, &zmag);
+                }
+            }
+            p521_ge_sum_tree11(&got, pts, &z_blind);
+            CHECK(p521_gej_eq_var(&got, &ref));
+        }
+    }
+    printf("  group (a = -3, x = 0, degenerate Brier-Joye, tangent dbl, tree11) tests passed.\n");
 }
 
 int main(int argc, char **argv) {

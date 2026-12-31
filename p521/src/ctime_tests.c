@@ -113,18 +113,39 @@ static void run_field_scalar_group_ctime_tests(void) {
     SECP256K1_CHECKMEM_DEFINE(buf, sizeof(buf));
     SECP256K1_CHECKMEM_DEFINE(buf2, sizeof(buf2));
 
-    /* Constant-time unified Brier-Joye group addition & doubling (a = -3). */
+    /* Constant-time unified Brier-Joye group addition & doubling (a = -3),
+     * tangent-coordinate repeated doubling, and 11-point addition tree. */
     {
-        p521_gej gj, res;
+        p521_gej gj, res, gj2;
         p521_ge g = p521_ge_const_g;
+        p521_ge pts[11];
+        int k;
         p521_gej_set_ge(&gj, &g);
+        gj2 = gj;
+        for (k = 0; k < 11; k++) {
+            p521_gej_double_var(&gj2, &gj2, NULL);
+            p521_gej_add_ge_var(&gj2, &gj2, &g, NULL);
+            p521_ge_set_gej_var(&pts[k], &gj2);
+        }
         SECP256K1_CHECKMEM_UNDEFINE(&gj, sizeof(gj));
+        SECP256K1_CHECKMEM_UNDEFINE(&gj2, sizeof(gj2));
         SECP256K1_CHECKMEM_UNDEFINE(&g.x, sizeof(g.x));
         SECP256K1_CHECKMEM_UNDEFINE(&g.y, sizeof(g.y));
+        SECP256K1_CHECKMEM_UNDEFINE(pts, sizeof(pts));
         p521_gej_double(&res, &gj);
         p521_gej_add_ge(&res, &res, &g);
         p521_gej_add_ge(&res, &gj, &g); /* P + P degenerate path */
+        p521_gej_add_ct(&res, &res, &gj2);
+        p521_gej_add_ct(&res, &gj, &gj); /* P + P */
+        p521_gej_tangent_double_n(&res, 5);
+        {
+            p521_fe z_blind = p521_fe_one;
+            SECP256K1_CHECKMEM_UNDEFINE(&z_blind, sizeof(z_blind));
+            p521_ge_sum_tree11(&res, pts, &z_blind);
+            SECP256K1_CHECKMEM_DEFINE(&z_blind, sizeof(z_blind));
+        }
         SECP256K1_CHECKMEM_DEFINE(&res, sizeof(res));
+        SECP256K1_CHECKMEM_DEFINE(pts, sizeof(pts));
         CHECK(!p521_gej_is_infinity(&res));
     }
 
