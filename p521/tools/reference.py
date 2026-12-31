@@ -432,7 +432,7 @@ def ellsq_decode(enc132: bytes) -> Tuple[int, int]:
     return G if pt is None else pt
 
 
-# ---- Self-check against SEC 2 + Roasbeef packed66 vectors ------------------
+# ---- Self-check against SEC 2 + bip-schnorr-secp521r1 vectors -----------------
 
 def check_all() -> None:
     # 1. Curve checks

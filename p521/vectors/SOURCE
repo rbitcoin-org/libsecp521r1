@@ -1,4 +1,4 @@
-bip-schnorr-secp521r1 Schnorr vectors copied unchanged from
+Draft bip-schnorr-secp521r1 test vectors (CC0-1.0 OR MIT) copied unchanged from
 https://github.com/BitcoinWaystone/bips (PR #3, branch bips-secp521r1,
 commit 4e6529a7): bip-schnorr-secp521r1/{test-vectors.csv,point-test-vectors.csv}.
 

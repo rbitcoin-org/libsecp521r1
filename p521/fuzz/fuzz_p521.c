@@ -7,7 +7,7 @@
 /* libFuzzer + standalone ASan/UBSan fuzzing harness for libsecp521r1.
  *
  * Exercises untrusted input decoders and algebraic invariants across:
- *   - packed66 (strict 6 zero bits + x=0 valid point), SEC1 67B/133B parse/serialize
+ *   - packed66 (typed 0x08..0x0B; 0x00^66 invalid, 0x08||0x00^65 valid x=0), SEC1 67B/133B parse/serialize
  *   - Strict ASN.1 DER (including long-form 0x30 0x81 <L>) & compact ECDSA parse/verify
  *   - Recoverable ECDSA parse/recover/convert
  *   - Schnorr & Adaptor verify/preverify
@@ -359,11 +359,13 @@ int main(void) {
             buf[i] = (uint8_t)((s * 2685821657736338717ULL) >> 56);
         }
         buf[0] = (uint8_t)(iter & 7);
-        /* Exercise edge bytes (0x00, 0x80, 0x30 0x81, etc.) regularly */
+        /* Exercise edge bytes (0x00, 0x10 typed seckey, 0x30 0x81 DER) regularly */
         if ((iter & 31) == 0) {
             memset(buf + 1, 0, n - 1);
         } else if ((iter & 31) == 1 && n >= 3) {
             buf[1] = 0x30; buf[2] = 0x81;
+        } else if ((iter & 31) == 2 && n >= 100) {
+            buf[1] = 0x10;
         }
         LLVMFuzzerTestOneInput(buf, n);
     }

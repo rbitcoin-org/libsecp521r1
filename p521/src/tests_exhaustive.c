@@ -191,7 +191,8 @@ static void test_ecmult_multi_scratch(const secp521r1_context *ctx) {
     }
 
     /* Test bip-schnorr-secp521r1 BatchVerify: odd max_chunk == 5 (straddles (R, P) pair across chunks)
-     * plus exact seed and a_1..a_5 KATs matching p521/tools/reference.py. */
+     * plus exact seed and a_1..a_5 KATs computed independently from the bip-schnorr-secp521r1
+     * SHA-256 + RFC 8439 ChaCha20 BatchVerify specification. */
     {
         unsigned char sigs[6][131], msgs[6][5];
         secp521r1_pubkey pks[6];

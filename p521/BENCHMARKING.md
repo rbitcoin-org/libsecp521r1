@@ -1,9 +1,9 @@
 # Benchmarking libsecp521r1
 
-This compares `secp521r1` (NIST P-521) Schnorr (`libp521/v4` `packed66`) and
-ECDSA signature verification against BIP 340 verification in upstream
-`libsecp256k1`. Both are built from this repository with the same compiler,
-flags, and timing harness.
+This compares `secp521r1` (NIST P-521) bip-schnorr-secp521r1 Schnorr (single
+and `Batch-64`) and ECDSA signature verification against BIP 340 verification
+in upstream `libsecp256k1`. Both are built from this repository with the same
+compiler, flags, and timing harness.
 
 ## What you need
 
@@ -37,8 +37,10 @@ to stdout (pipe through `tee bench-results-$(hostname).txt` to save a copy).
 
 ## Reading the output
 
-Representative `-O3` x86-64 result (`field_9x58` vs upstream `libsecp256k1`
-with `USE_ASM_X86_64` and `ECMULT_WINDOW_SIZE=15`):
+Representative pre-`bip-schnorr-secp521r1` `-O3` x86-64 baseline (`field_9x58` vs upstream
+`libsecp256k1` with `USE_ASM_X86_64` and `ECMULT_WINDOW_SIZE=15`; updated
+`bip-schnorr-secp521r1` single-verify and `Batch-64` results are collected by the `p521 bench`
+GitHub Actions workflow):
 
 ```
                         key parse     verify parse+verify    ratio   weight
@@ -65,8 +67,9 @@ Antipa Half-GCD verification with Co-Z `DBLU`/`ZADDU` odd-multiples tables,
 `madd-2007-bl` mixed addition, and single batched Montgomery inversion) were
 inspired by and adapted from Jeff Gardner's
 [`erskingardner/p521-schnorr`](https://github.com/erskingardner/p521-schnorr)
-work alongside upstream `bitcoin-core/secp256k1` and Roasbeef's
-[`Roasbeef/libp521`](https://github.com/Roasbeef/libp521) `packed66` format.
+work alongside upstream `bitcoin-core/secp256k1`, the
+`bip-schnorr-secp521r1` draft BIP, and Roasbeef's
+[`Roasbeef/libp521`](https://github.com/Roasbeef/libp521) `v4` foundations.
 
 1. **Mersenne $p = 2^{521} - 1$ Karatsuba field arithmetic (`9×58` 4+5 Karatsuba /
    `21×25`→`18×29` 9+9 Karatsuba, adapted from
@@ -77,18 +80,34 @@ work alongside upstream `bitcoin-core/secp256k1` and Roasbeef's
    `-29%` `int128_struct`), 32-bit portable multiplication from 441 to 243
    products (`-12%` to `-15%` end-to-end), and square root to 519 squarings with
    zero multiplications.
-2. **2D Antipa Half-GCD verification (`p521_scalar_half_gcd`):**
-   Rewrites $R + eP - sG = \mathcal{O}$ into $vR \pm uP + (-vs)G = \mathcal{O}$
-   with $|u|, v < 2^{261}$, cutting Jacobian doublings from 521 to **≤ 261**.
-3. **2-half precomputed generator tables (`p521_pre_g`, `p521_pre_g_261`):**
+2. **bip-schnorr-secp521r1 256-bit challenge single-table verify (`p521_ecmult_short_a`):**
+   Replaces 2D Antipa Half-GCD on Schnorr verify and adaptor preverify with
+   direct `s*G - e*P` using split `G`, a single dynamic Co-Z table for `-P`,
+   and ≤ 261 doublings. Schnorr verify (`secp521r1_schnorrsig_verify`) uses
+   **zero field square roots** (Jacobian `x` check + single `fe_inv_var` for
+   `y_parity`); `secp521r1_adaptor_preverify` still decompresses `R` via
+   `p521_eckey_pubkey_parse_packed` (one square root) to compute `R - T`.
+   Antipa Half-GCD remains used for MuSig2 partial sig verify where `e * mu_i`
+   may exceed 256 bits.
+3. **`BatchVerify` (`secp521r1_schnorrsig_verify_batch`, `Batch-64`):**
+   Uses 128-bit RFC 8439 ChaCha20 randomizers and negates points `-R_i`/`-P_i`
+   so scalars `+a_i` (≤ 128 bits) and `+(a_i * e_i)` (≤ 384 bits) stay short
+   inside split-`G` Strauss multi-scalar multiplication (`p521_ecmult_strauss_batch`).
+4. **Anthropic `crypto-notes` `000002` (`CC0-1.0 OR MIT`) tangent doubling & tree11:**
+   Uses `dbl-tangent-half-3m4s` / `dbl-tangent-last-3m3s`
+   (`p521_gej_tangent_double_n`) for runs of ≥ 3 doublings in `ecmult`,
+   `ecmult_short_a`, `ecmult_strauss_batch`, and `ecmult_const`, plus the
+   11-point symmetric common-denominator addition tree (`p521_ge_sum_tree11`,
+   `65M + 14S`) for `p521_ecmult_gen` (`11×6×8` comb).
+5. **2-half precomputed generator tables (`p521_pre_g`, `p521_pre_g_261`):**
    Splits the 521-bit generator scalar $w = w_0 + 2^{261} w_1$ with default
    `ECMULT_WINDOW_SIZE=13` (`590 KB` `.rodata` — smaller than upstream
    `libsecp256k1`'s `1,050 KB` `W=15` table).
-4. **Curve $a = -3$ Jacobian doubling (`3M + 5S`) + `madd-2007-bl` (`7M + 4S`)
+6. **Curve $a = -3$ Jacobian doubling (`3M + 5S`) + `madd-2007-bl` (`7M + 4S`)
    mixed addition:** Exploits P-521's $a = -3$ and $Z_2 = 1$ directly.
-5. **Affine Co-Z `DBLU` (`3M + 3S`) + Meloni Co-Z `ZADDU` (`4M + 2S`) odd
+7. **Affine Co-Z `DBLU` (`3M + 3S`) + Meloni Co-Z `ZADDU` (`4M + 2S`) odd
    multiples tables + single batched Montgomery `fe_inv_var`:** Builds odd
-   multiples tables for Schnorr (`pre_R` and `pre_P`), ECDSA (`p521_ecmult`),
+   multiples tables for Schnorr, `BatchVerify`, ECDSA (`p521_ecmult`),
    and variable-base constant-time `p521_ecmult_const` (paired with a
    machine-proven `madd-2007-bl` incomplete-addition prefix adapted from
    [`earonesty/libsecp521r1`](https://github.com/earonesty/libsecp521r1),
