@@ -146,6 +146,22 @@ static void run_field_tests(void) {
         p521_fe_sqr(&prod, &b8);
         CHECK(p521_fe_equal(&prod, &prod_norm));
 
+        /* Asymmetric non-zero magnitude-8 multiplication (exercises every folded column). */
+        {
+            p521_fe b7, na, nb, ma, mb, got, exp;
+            p521_fe_get_bounds(&b7, 7);
+            random_fe(&na);
+            random_fe(&nb);
+            ma = b7; p521_fe_add(&ma, &na);
+            mb = b7; p521_fe_add(&mb, &nb);
+            p521_fe_mul(&got, &ma, &mb);
+            p521_fe_mul(&exp, &na, &nb);
+            CHECK(p521_fe_equal(&got, &exp));
+            p521_fe_sqr(&got, &ma);
+            p521_fe_sqr(&exp, &na);
+            CHECK(p521_fe_equal(&got, &exp));
+        }
+
         p521_fe_get_bounds(&b16, 16);
         c = b16; p521_fe_half(&c);
         d = c; p521_fe_add(&d, &c);
