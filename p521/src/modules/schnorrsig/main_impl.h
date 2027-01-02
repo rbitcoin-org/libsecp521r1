@@ -625,14 +625,24 @@ int secp521r1_schnorrsig_verify_batch(
                 d.cached_ctr = 0;
                 d.has_blk = 0;
 
-                /* Pass 2: generate randomizers a_i, accumulate s_acc, compute e_i/ae_i, decompress R_i. */
-                for (i = 0; i < n_sigs; i++) {
-                    p521_scalar a_i, e_i, term;
-                    p521_ge R_i;
-                    if (!p521_eckey_pubkey_parse_packed(&R_i, r_enc + i * 66U)) {
+                /* Pass 2a: decompress R_i in 2-way interleaved pairs into msm_pts[0..n_sigs-1]. */
+                for (i = 0; i + 1 < n_sigs; i += 2) {
+                    if (!p521_eckey_pubkey_parse_packed_2way(&msm_pts[i], &msm_pts[i + 1],
+                                                             r_enc + i * 66U, r_enc + (i + 1) * 66U)) {
                         secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
                         return 0;
                     }
+                }
+                if (i < n_sigs) {
+                    if (!p521_eckey_pubkey_parse_packed(&msm_pts[i], r_enc + i * 66U)) {
+                        secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+                        return 0;
+                    }
+                }
+
+                /* Pass 2b: generate randomizers a_i, accumulate s_acc, compute e_i/ae_i, negate R_i. */
+                for (i = 0; i < n_sigs; i++) {
+                    p521_scalar a_i, e_i, term;
                     p521_schnorr_challenge(&ctx->hash_ctx, &e_i, r_enc + i * 66U, pk_enc + i * 66U, msgs[i], msglens[i]);
                     if (i == 0) {
                         p521_scalar_set_int(&a_i, 1);
@@ -644,7 +654,7 @@ int secp521r1_schnorrsig_verify_batch(
                         p521_scalar_add(&s_acc, &s_acc, &term);
                         p521_scalar_mul(&ae_sc[i], &a_i, &e_i);
                     }
-                    p521_ge_neg(&msm_pts[i], &R_i);
+                    p521_ge_neg(&msm_pts[i], &msm_pts[i]);
                     msm_scs[i] = a_i;
                 }
 

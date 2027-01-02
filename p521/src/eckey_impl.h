@@ -39,6 +39,27 @@ static int p521_eckey_pubkey_parse_packed(p521_ge *elem, const unsigned char *pu
     return p521_ge_set_xo_var(elem, &x, y_odd);
 }
 
+static int p521_eckey_pubkey_parse_packed_2way(p521_ge *e0, p521_ge *e1,
+                                               const unsigned char *p0, const unsigned char *p1) {
+    unsigned char xbuf0[66], xbuf1[66];
+    p521_fe x0, x1;
+    int y_odd0, y_odd1;
+
+    if ((p0[0] & 0xfcU) != 0x08U || (p1[0] & 0xfcU) != 0x08U) {
+        return 0;
+    }
+    y_odd0 = (p0[0] >> 1) & 1;
+    y_odd1 = (p1[0] >> 1) & 1;
+    xbuf0[0] = p0[0] & 0x01U;
+    xbuf1[0] = p1[0] & 0x01U;
+    memcpy(xbuf0 + 1, p0 + 1, 65);
+    memcpy(xbuf1 + 1, p1 + 1, 65);
+    if (!p521_fe_set_bytes_limit(&x0, xbuf0) || !p521_fe_set_bytes_limit(&x1, xbuf1)) {
+        return 0;
+    }
+    return p521_ge_set_xo_2way_var(e0, e1, &x0, y_odd0, &x1, y_odd1);
+}
+
 static int p521_eckey_pubkey_serialize_packed(p521_ge *elem, unsigned char *pub66) {
     if (p521_ge_is_infinity(elem)) {
         return 0;

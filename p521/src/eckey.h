@@ -19,6 +19,8 @@
  * Byte 0 MUST be 0x08..0x0B (0000 10 [y_0:1] [x_520:0]); remaining 520 bits are x < p.
  * Accepts x = 0 (0x08/0x0A || 0x00^65); rejects 0x00^66. */
 static int p521_eckey_pubkey_parse_packed(p521_ge *elem, const unsigned char *pub66);
+static int p521_eckey_pubkey_parse_packed_2way(p521_ge *e0, p521_ge *e1,
+                                               const unsigned char *p0, const unsigned char *p1);
 
 /* Serialize point to typed 66-byte packed encoding (0x08..0x0B). */
 static int p521_eckey_pubkey_serialize_packed(p521_ge *elem, unsigned char *pub66);

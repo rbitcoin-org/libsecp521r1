@@ -64,6 +64,46 @@ static int p521_fe_sqrt(p521_fe * SECP256K1_RESTRICT r, const p521_fe * SECP256K
     return ret;
 }
 
+/* 2-way interleaved field square root (two independent 519-squaring chains).
+ * Returns 1 iff both a0 and a1 are quadratic residues. */
+static int p521_fe_sqrt_2way(p521_fe * SECP256K1_RESTRICT r0, p521_fe * SECP256K1_RESTRICT r1,
+                             const p521_fe * SECP256K1_RESTRICT a0, const p521_fe * SECP256K1_RESTRICT a1) {
+    p521_fe t0, t1;
+    int i, ret0, ret1;
+
+    VERIFY_CHECK(r0 != a0 && r0 != a1 && r1 != a0 && r1 != a1 && r0 != r1);
+    P521_FE_VERIFY(a0);
+    P521_FE_VERIFY(a1);
+    P521_FE_VERIFY_MAGNITUDE(a0, 8);
+    P521_FE_VERIFY_MAGNITUDE(a1, 8);
+
+    p521_fe_sqr(r0, a0);
+    p521_fe_sqr(r1, a1);
+    for (i = 1; i < 519; i++) {
+        p521_fe_sqr(r0, r0);
+        p521_fe_sqr(r1, r1);
+    }
+
+    p521_fe_sqr(&t0, r0);
+    p521_fe_sqr(&t1, r1);
+    ret0 = p521_fe_equal(&t0, a0);
+    ret1 = p521_fe_equal(&t1, a1);
+
+#ifdef VERIFY
+    if (!ret0) {
+        p521_fe_negate(&t0, &t0, 1);
+        p521_fe_normalize_var(&t0);
+        VERIFY_CHECK(p521_fe_equal(&t0, a0));
+    }
+    if (!ret1) {
+        p521_fe_negate(&t1, &t1, 1);
+        p521_fe_normalize_var(&t1);
+        VERIFY_CHECK(p521_fe_equal(&t1, a1));
+    }
+#endif
+    return ret0 & ret1;
+}
+
 #ifndef VERIFY
 static void p521_fe_verify(const p521_fe *a) { (void)a; }
 static void p521_fe_verify_magnitude(const p521_fe *a, int m) { (void)a; (void)m; }

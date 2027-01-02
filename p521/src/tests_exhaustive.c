@@ -665,7 +665,7 @@ int main(void) {
             CHECK(!ov);
         }
         p521_scalar_set_int(&scs[9], 0x12345U);
-        p521_scalar_set_int(&scs[10], 0);
+        p521_scalar_set_int(&scs[10], 0x54321U);
         p521_ge_set_infinity(&pts[10]);
         p521_scalar_set_int(&g_sc, 987654321U);
 
@@ -689,11 +689,13 @@ int main(void) {
             }
         }
 
-        /* Single-tier group sizes 1..9 in the 384-bit and 521-bit tiers. */
+        /* Single-tier group sizes 1..9 in the 128-bit, 384-bit, and 521-bit tiers. */
         {
-            p521_scalar sc_med[9], sc_full[9];
+            p521_scalar sc_short[9], sc_med[9], sc_full[9];
             for (i = 0; i < 9; i++) {
                 int ov = 0;
+                p521_scalar_set_b66(&sc_short[i], sc_b66[3], &ov); /* 2^128 - 1 */
+                CHECK(!ov);
                 p521_scalar_set_b66(&sc_med[i], sc_b66[5], &ov); /* 2^384 - 1 */
                 CHECK(!ov);
                 p521_scalar_set_b66(&sc_full[i], sc_b66[6], &ov); /* 2^384 */
@@ -704,6 +706,14 @@ int main(void) {
                 }
             }
             for (n = 1; n <= 9; n++) {
+                p521_gej_set_infinity(&ref);
+                for (i = 0; i < n; i++) {
+                    gej_mul_simple_ex(&term, &pts[i], &sc_short[i]);
+                    p521_gej_add_var(&ref, &ref, &term, NULL);
+                }
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, pts, sc_short, n) == 1);
+                CHECK(p521_gej_eq_var(&got, &ref));
+
                 p521_gej_set_infinity(&ref);
                 for (i = 0; i < n; i++) {
                     gej_mul_simple_ex(&term, &pts[i], &sc_med[i]);
@@ -720,6 +730,90 @@ int main(void) {
                 CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, pts, sc_full, n) == 1);
                 CHECK(p521_gej_eq_var(&got, &ref));
             }
+        }
+
+        /* Multi-group batching (n=20) with tight scratch (min caps) vs 512 KB scratch
+         * (upsized multi-group + single-inversion band), plus p521_ecmult_multi_var comb path. */
+        {
+            p521_ge pts20[20];
+            p521_scalar scs20[20];
+            struct ex_multi_data mcb;
+            size_t tight_sz = p521_batch_comb_min_scratch_bytes(20) + P521_BATCH_COMB_SCRATCH_OBJECTS * 16 + 1024;
+            secp521r1_scratch_space *sc_tight = secp521r1_scratch_space_create(ctx, tight_sz);
+            secp521r1_scratch_space *sc_big512 = secp521r1_scratch_space_create(ctx, 512U * 1024U);
+            size_t max_big_before;
+            CHECK(sc_tight != NULL && sc_big512 != NULL);
+            for (i = 0; i < 20; i++) {
+                unsigned char kb[66];
+                p521_scalar k;
+                p521_gej pj;
+                int ov = 0;
+                p521_testrand_b66_test(kb);
+                kb[0] &= 0x01;
+                p521_scalar_set_b66(&k, kb, &ov);
+                if (ov || p521_scalar_is_zero(&k)) {
+                    p521_scalar_set_int(&k, (unsigned int)(701 + i * 29));
+                }
+                p521_ecmult_gen(&ctx->ecmult_gen_ctx, &pj, &k);
+                p521_ge_set_gej_var(&pts20[i], &pj);
+                p521_scalar_set_b66(&scs20[i], sc_b66[(i % 3 == 0) ? 3 : ((i % 3 == 1) ? 5 : 6)], &ov);
+                CHECK(!ov);
+                if (i & 1U) {
+                    p521_scalar_add(&scs20[i], &scs20[i], &p521_scalar_one);
+                }
+            }
+            p521_gej_set_infinity(&ref);
+            gej_mul_simple_ex(&ref, &p521_ge_const_g, &g_sc);
+            for (i = 0; i < 20; i++) {
+                gej_mul_simple_ex(&term, &pts20[i], &scs20[i]);
+                p521_gej_add_var(&ref, &ref, &term, NULL);
+            }
+            CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_tight, &got, &g_sc, pts20, scs20, 20) == 1);
+            CHECK(p521_gej_eq_var(&got, &ref));
+            CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_big512, &got, &g_sc, pts20, scs20, 20) == 1);
+            CHECK(p521_gej_eq_var(&got, &ref));
+
+            mcb.pts = pts20;
+            mcb.scs = scs20;
+            mcb.fail_idx = (size_t)-1;
+            CHECK(p521_ecmult_multi_var(&ctx->error_callback, sc_comb, &got, &g_sc, ex_multi_cb, &mcb, 11) == 1);
+            p521_gej_set_infinity(&ref);
+            gej_mul_simple_ex(&ref, &p521_ge_const_g, &g_sc);
+            for (i = 0; i < 11; i++) {
+                gej_mul_simple_ex(&term, &pts20[i], &scs20[i]);
+                p521_gej_add_var(&ref, &ref, &term, NULL);
+            }
+            CHECK(p521_gej_eq_var(&got, &ref));
+
+            max_big_before = secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0);
+            mcb.fail_idx = 4;
+            CHECK(p521_ecmult_multi_var(&ctx->error_callback, sc_comb, &got, &g_sc, ex_multi_cb, &mcb, 11) == 0);
+            CHECK(secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0) == max_big_before);
+
+            secp521r1_scratch_space_destroy(ctx, sc_tight);
+            secp521r1_scratch_space_destroy(ctx, sc_big512);
+        }
+
+        /* Direct tests of p521_eckey_pubkey_parse_packed_2way (x=0, G, bad headers, off-curve x). */
+        {
+            p521_fe zero;
+            p521_ge p0, g_cp = p521_ge_const_g, q0, q1;
+            unsigned char enc_p0[66], enc_g[66], enc_bad_hdr[66], enc_bad_x[66];
+            p521_fe_set_int(&zero, 0);
+            CHECK(p521_ge_set_xo_var(&p0, &zero, 0) == 1);
+            CHECK(p521_eckey_pubkey_serialize_packed(&p0, enc_p0) == 1);
+            CHECK(p521_eckey_pubkey_serialize_packed(&g_cp, enc_g) == 1);
+            memcpy(enc_bad_hdr, enc_g, 66);
+            enc_bad_hdr[0] = 0x00;
+            memset(enc_bad_x, 0, 66);
+            enc_bad_x[0] = 0x08;
+            enc_bad_x[65] = 0x03;
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_g) == 1);
+            CHECK(p521_ge_eq_var(&q0, &p0) && p521_ge_eq_var(&q1, &g_cp));
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_bad_hdr, enc_g) == 0);
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_bad_hdr) == 0);
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_bad_x, enc_g) == 0);
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_bad_x) == 0);
         }
 
         /* Forced collisions (P_i == P_j and P_i == -P_j) must return 0 and restore scratch. */

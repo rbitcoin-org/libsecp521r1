@@ -311,6 +311,34 @@ static int p521_ge_set_xo_var(p521_ge *r, const p521_fe *x, int odd) {
     return ret;
 }
 
+static int p521_ge_set_xo_2way_var(p521_ge *r0, p521_ge *r1,
+                                   const p521_fe *x0, int odd0,
+                                   const p521_fe *x1, int odd1) {
+    p521_fe rhs0, rhs1;
+    P521_FE_VERIFY(x0);
+    P521_FE_VERIFY(x1);
+    r0->x = *x0;
+    r1->x = *x1;
+    p521_curve_rhs(&rhs0, x0);
+    p521_curve_rhs(&rhs1, x1);
+    if (!p521_fe_sqrt_2way(&r0->y, &r1->y, &rhs0, &rhs1)) {
+        return 0;
+    }
+    r0->infinity = 0;
+    r1->infinity = 0;
+    p521_fe_normalize_var(&r0->y);
+    p521_fe_normalize_var(&r1->y);
+    if (p521_fe_is_odd(&r0->y) != (odd0 != 0)) {
+        p521_fe_negate(&r0->y, &r0->y, 1);
+    }
+    if (p521_fe_is_odd(&r1->y) != (odd1 != 0)) {
+        p521_fe_negate(&r1->y, &r1->y, 1);
+    }
+    P521_GE_VERIFY(r0);
+    P521_GE_VERIFY(r1);
+    return 1;
+}
+
 SECP256K1_INLINE static int p521_ge_impl_x_on_curve_var(const p521_fe *x) {
     p521_fe rhs;
     p521_curve_rhs(&rhs, x);
