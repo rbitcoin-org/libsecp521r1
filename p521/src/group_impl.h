@@ -311,6 +311,36 @@ static int p521_ge_set_xo_var(p521_ge *r, const p521_fe *x, int odd) {
     return ret;
 }
 
+static int p521_ge_set_xo_2way_var(p521_ge *r0, p521_ge *r1,
+                                   const p521_fe *x0, int odd0,
+                                   const p521_fe *x1, int odd1) {
+    p521_fe rhs0, rhs1, tx0, tx1;
+    P521_FE_VERIFY(x0);
+    P521_FE_VERIFY(x1);
+    tx0 = *x0;
+    tx1 = *x1;
+    p521_curve_rhs(&rhs0, &tx0);
+    p521_curve_rhs(&rhs1, &tx1);
+    r0->x = tx0;
+    r1->x = tx1;
+    if (!p521_fe_sqrt_2way(&r0->y, &r1->y, &rhs0, &rhs1)) {
+        return 0;
+    }
+    r0->infinity = 0;
+    r1->infinity = 0;
+    p521_fe_normalize_var(&r0->y);
+    p521_fe_normalize_var(&r1->y);
+    if (p521_fe_is_odd(&r0->y) != (odd0 != 0)) {
+        p521_fe_negate(&r0->y, &r0->y, 1);
+    }
+    if (p521_fe_is_odd(&r1->y) != (odd1 != 0)) {
+        p521_fe_negate(&r1->y, &r1->y, 1);
+    }
+    P521_GE_VERIFY(r0);
+    P521_GE_VERIFY(r1);
+    return 1;
+}
+
 SECP256K1_INLINE static int p521_ge_impl_x_on_curve_var(const p521_fe *x) {
     p521_fe rhs;
     p521_curve_rhs(&rhs, x);
@@ -638,6 +668,275 @@ static P521_NOINLINE void p521_gej_tangent_double_n(p521_gej *r, int count) {
     p521_fe_clear(&e);
     p521_fe_clear(&t1);
     p521_fe_clear(&t2);
+    P521_GEJ_VERIFY(r);
+}
+
+/* Variable-time isomorphic curve helpers for globalz-scaled points (x' = x*z^2,
+ * y' = y*z^3, true Jacobian Z_t = Z*z). Doubling needs z_sq = z^2 because P-521
+ * has a = -3 != 0; chord additions are curve-coefficient free. */
+SECP256K1_INLINE static void p521_gej_double_z_var(p521_gej *r, const p521_gej *a, const p521_fe *z_sq) {
+    p521_fe delta, z12, gamma, beta, l, t1, t2;
+    P521_GEJ_VERIFY(a);
+    if (a->infinity) {
+        p521_gej_set_infinity(r);
+        return;
+    }
+    if (z_sq == NULL) {
+        p521_gej_double_var(r, a, NULL);
+        return;
+    }
+    P521_FE_VERIFY(z_sq);
+    P521_FE_VERIFY_MAGNITUDE(z_sq, 8);
+    r->infinity = 0;
+    p521_fe_sqr(&z12, &a->z);                        /* Z1^2 (1) */
+    p521_fe_mul(&delta, &z12, z_sq);                 /* (Z1*z)^2 (1) */
+    p521_fe_sqr(&gamma, &a->y);                      /* Y1^2 (1) */
+    p521_fe_mul(&beta, &a->x, &gamma);               /* X1*Y1^2 (1) */
+    p521_fe_sub(&t1, &a->x, &delta, 1);              /* X1 - delta (6) */
+    t2 = a->x;
+    p521_fe_add(&t2, &delta);                        /* X1 + delta (5) */
+    p521_fe_mul(&l, &t1, &t2);                       /* X1^2 - delta^2 (1) */
+    p521_fe_mul_int(&l, 3);                          /* 3*(X1^2 - delta^2) (3) */
+    p521_fe_half(&l);                                /* (3/2)*(X1^2 - delta^2) (2) */
+    t1 = a->y;
+    p521_fe_add(&t1, &a->z);                         /* Y1 + Z1 (5) */
+    p521_fe_sqr(&r->z, &t1);                         /* (Y1 + Z1)^2 (1) */
+    t2 = gamma;
+    p521_fe_add(&t2, &z12);                          /* Y1^2 + Z1^2 (2) */
+    p521_fe_sub(&r->z, &r->z, &t2, 2);               /* 2*Y1*Z1 (4) */
+    p521_fe_half(&r->z);                             /* Y1*Z1 (3) */
+    p521_fe_normalize_weak(&r->z);                   /* Y1*Z1 (1) */
+    p521_fe_sqr(&r->x, &l);                          /* L^2 (1) */
+    p521_fe_sub2(&r->x, &r->x, &beta, 1);            /* L^2 - 2*beta (4) */
+    p521_fe_sub(&t1, &beta, &r->x, 4);               /* beta - X3 (6) */
+    p521_fe_mul(&r->y, &l, &t1);                     /* L*(beta - X3) (1) */
+    p521_fe_sqr(&t2, &gamma);                        /* Y1^4 (1) */
+    p521_fe_sub(&r->y, &r->y, &t2, 1);               /* L*(beta - X3) - Y1^4 (3) */
+    P521_GEJ_VERIFY(r);
+}
+
+/* Variable-time repeated tangent doubling for public verification paths.
+ * Skips constant-time fe_clear wipes and redundant normalize_weak calls while
+ * keeping every intermediate within MUL_MAG = 8 (checked by VERIFY).
+ * If z_sq != NULL, computes on the isomorphic curve (x, y) -> (x*z^2, y*z^3)
+ * with z_sq = z^2 (curve coefficient a = -3*z^4 enters only once at entry).
+ * Handles r->infinity cleanly. Safe for in-place r. */
+static P521_NOINLINE void p521_gej_tangent_double_n_var(p521_gej *r, int count, const p521_fe *z_sq) {
+    p521_fe x, n, z, l, g, v, a_sq, d, e, t1, t2;
+    int i;
+
+    P521_GEJ_VERIFY(r);
+    if (r->infinity || count <= 0) {
+        return;
+    }
+    if (count <= 2) {
+        for (i = 0; i < count; i++) {
+            p521_gej_double_z_var(r, r, z_sq);
+        }
+        return;
+    }
+
+    /* Entry: X = x, N = 2*y, Z = z, g = N^2, L = 3*(X - delta)*(X + delta),
+     * where delta = Z^2 * z_sq (or Z^2 when z_sq == NULL). */
+    x = r->x;
+    p521_fe_normalize_weak(&x);
+    n = r->y;
+    p521_fe_mul_int(&n, 2);
+    p521_fe_normalize_weak(&n);
+    z = r->z;
+    p521_fe_normalize_weak(&z);
+
+    p521_fe_sqr(&g, &n);                        /* g = N^2 (1) */
+    p521_fe_sqr(&t1, &z);                       /* t1 = Z^2 (1) */
+    if (z_sq != NULL) {
+        P521_FE_VERIFY(z_sq);
+        P521_FE_VERIFY_MAGNITUDE(z_sq, 8);
+        p521_fe_mul(&t1, &t1, z_sq);            /* t1 = Z^2 * z_sq (1) */
+    }
+    p521_fe_sub(&t2, &x, &t1, 1);               /* t2 = X - delta (3) */
+    p521_fe_add(&t1, &x);                       /* t1 = X + delta (2) */
+    p521_fe_mul(&l, &t2, &t1);                  /* l = X^2 - delta^2 (1) */
+    p521_fe_mul_int(&l, 3);                     /* l = 3*(X^2 - delta^2) (3) */
+
+    /* count - 1 steps of dbl-tangent-half-3m4s (3M + 4S, keeping g = N^2).
+     * Loop invariant: x <= 4, n <= 4, z <= 2, l <= 4, g = 1. */
+    for (i = 0; i < count - 1; i++) {
+        p521_fe z_next;
+        p521_fe_mul(&v, &x, &g);                /* v = X*g (1) */
+        p521_fe_sqr(&a_sq, &l);                 /* A = L^2 (1) */
+        t1 = v;
+        p521_fe_mul_int(&t1, 3);                /* 3*v (3) */
+        p521_fe_sub(&d, &a_sq, &t1, 3);         /* D = A - 3*v (5) */
+        p521_fe_normalize_weak(&d);             /* D (1) */
+        p521_fe_sqr(&e, &d);                    /* E = D^2 (1) */
+        p521_fe_sub2(&x, &a_sq, &v, 1);         /* X' = A - 2*v (4) */
+
+        /* N' = A + E - (L - D - g)*(L - D + g) = 2*L*D + g^2 */
+        p521_fe_sub(&t1, &l, &d, 1);            /* L - D (<= 6) */
+        p521_fe_sub(&t2, &t1, &g, 1);           /* f1 = L - D - g (<= 8) */
+        p521_fe_add(&t1, &g);                   /* f2 = L - D + g (<= 7) */
+        p521_fe_mul(&t1, &t1, &t2);             /* p = f1*f2 (1) */
+        t2 = a_sq;
+        p521_fe_add(&t2, &e);                   /* A + E (2) */
+        p521_fe_sub(&t2, &t2, &t1, 1);          /* N' = A + E - p (4) */
+
+        p521_fe_mul(&z_next, &n, &z);           /* N*Z (1) */
+        p521_fe_negate(&z, &z_next, 1);         /* Z' = -N*Z (2) */
+
+        n = t2;                                 /* n = N' (4) */
+        p521_fe_sqr(&g, &n);                    /* g' = N'^2 (1) */
+
+        /* L' = E + ((L + N')^2 - A - g') / 2 = D^2 + L*N' */
+        t1 = l;
+        p521_fe_add(&t1, &n);                   /* L + N' (<= 8) */
+        p521_fe_sqr(&t1, &t1);                  /* (L + N')^2 (1) */
+        t2 = a_sq;
+        p521_fe_add(&t2, &g);                   /* A + g' (2) */
+        p521_fe_sub(&t1, &t1, &t2, 2);          /* 2*L*N' (4) */
+        p521_fe_half(&t1);                      /* L*N' (<= 3) */
+        l = e;
+        p521_fe_add(&l, &t1);                   /* L' = E + L*N' (<= 4) */
+    }
+
+    /* Final step: dbl-tangent-last-3m3s (3M + 2S reusing g = N^2). */
+    p521_fe_mul(&v, &x, &g);                    /* v = X*g (1) */
+    p521_fe_sqr(&a_sq, &l);                     /* A = L^2 (1) */
+    t1 = v;
+    p521_fe_mul_int(&t1, 3);                    /* 3*v (3) */
+    p521_fe_sub(&d, &a_sq, &t1, 3);             /* D = A - 3*v (5) */
+    p521_fe_sub2(&r->x, &a_sq, &v, 1);          /* X' = A - 2*v (4) */
+    p521_fe_sqr(&t1, &g);                       /* g^2 (1) */
+    p521_fe_mul(&t2, &l, &d);                   /* L*D (1) */
+    p521_fe_mul_int(&t2, 2);                    /* 2*L*D (2) */
+    p521_fe_add(&t2, &t1);                      /* N' = 2*L*D + g^2 (3) */
+    p521_fe_half(&t2);                          /* Y' = N'/2 (<= 2) */
+    r->y = t2;
+    p521_fe_mul(&t1, &n, &z);                   /* N*Z (1) */
+    p521_fe_negate(&r->z, &t1, 1);              /* Z' = -N*Z (2) */
+    p521_fe_normalize_weak(&r->z);              /* Z' (1) */
+
+    P521_GEJ_VERIFY(r);
+}
+
+/* Variable-time mixed addition on isomorphic curve E'(z):
+ * a is in E'(z) Jacobian, b is in E'(z) (Z2 = 1), z_sq = z^2 (or NULL for E).
+ * Uses madd-2007-bl (7M + 4S); falls back to curve-correct doubling on collision. */
+SECP256K1_INLINE static void p521_gej_add_ge_z_var(p521_gej *r, const p521_gej *a, const p521_ge *b, const p521_fe *z_sq) {
+    p521_fe z12, u2, s2, h, hh, i_fe, j_fe, rr, v, t1, t2;
+    P521_GEJ_VERIFY(a); P521_GE_VERIFY(b);
+    if (a->infinity) {
+        p521_gej_set_ge(r, b);
+        return;
+    }
+    if (b->infinity) {
+        *r = *a;
+        return;
+    }
+    p521_fe_sqr(&z12, &a->z);
+    p521_fe_mul(&u2, &b->x, &z12);
+    p521_fe_mul(&s2, &b->y, &z12);
+    p521_fe_mul(&s2, &s2, &a->z);
+    p521_fe_sub(&h, &u2, &a->x, P521_GEJ_X_MAGNITUDE_MAX);
+    p521_fe_sub(&rr, &s2, &a->y, P521_GEJ_Y_MAGNITUDE_MAX);
+    if (p521_fe_normalizes_to_zero_var(&h)) {
+        if (p521_fe_normalizes_to_zero_var(&rr)) {
+            p521_gej_double_z_var(r, a, z_sq);
+        } else {
+            p521_gej_set_infinity(r);
+        }
+        return;
+    }
+    r->infinity = 0;
+    p521_fe_normalize_weak(&h);
+    p521_fe_normalize_weak(&rr);
+    p521_fe_sqr(&hh, &h);
+    i_fe = hh;
+    p521_fe_mul_int(&i_fe, 4);
+    p521_fe_mul(&j_fe, &h, &i_fe);
+    p521_fe_mul_int(&rr, 2);
+    p521_fe_mul(&v, &a->x, &i_fe);
+    p521_fe_sqr(&r->x, &rr);
+    t1 = v;
+    p521_fe_mul_int(&t1, 2);
+    p521_fe_add(&t1, &j_fe);
+    p521_fe_sub(&r->x, &r->x, &t1, 3);
+    p521_fe_normalize_weak(&r->x);
+    p521_fe_sub(&t1, &v, &r->x, 1);
+    p521_fe_mul(&t1, &t1, &rr);
+    p521_fe_mul(&t2, &a->y, &j_fe);
+    p521_fe_mul_int(&t2, 2);
+    p521_fe_sub(&r->y, &t1, &t2, 2);
+    t1 = a->z;
+    p521_fe_add(&t1, &h);
+    p521_fe_sqr(&r->z, &t1);
+    t2 = z12;
+    p521_fe_add(&t2, &hh);
+    p521_fe_sub(&r->z, &r->z, &t2, 2);
+    p521_fe_normalize_weak(&r->z);
+    P521_GEJ_VERIFY(r);
+}
+
+/* Variable-time addition of true-affine b (on E) to a (in E'(z) Jacobian),
+ * where z = bzinv and z_sq = bzinv^2 (z_sq must be non-NULL). Uses madd-2007-bl
+ * (9M + 3S total); falls back to curve-correct doubling on collision.
+ * Aliasing-safe for r == a. */
+SECP256K1_INLINE static void p521_gej_add_zinv_z_var(p521_gej *r, const p521_gej *a, const p521_ge *b, const p521_fe *bzinv, const p521_fe *z_sq) {
+    p521_fe az, z12, u2, s2, h, hh, i_fe, j_fe, rr, v, t1, t2;
+    VERIFY_CHECK(z_sq != NULL);
+    P521_GEJ_VERIFY(a); P521_GE_VERIFY(b); P521_FE_VERIFY(bzinv); P521_FE_VERIFY(z_sq);
+    if (a->infinity) {
+        p521_fe bz3;
+        r->infinity = b->infinity;
+        p521_fe_mul(&bz3, z_sq, bzinv);
+        p521_fe_mul(&r->x, &b->x, z_sq);
+        p521_fe_mul(&r->y, &b->y, &bz3);
+        p521_fe_set_int(&r->z, 1);
+        P521_GEJ_VERIFY(r);
+        return;
+    }
+    if (b->infinity) {
+        *r = *a;
+        return;
+    }
+    p521_fe_mul(&az, &a->z, bzinv);
+    p521_fe_sqr(&z12, &az);
+    p521_fe_mul(&u2, &b->x, &z12);
+    p521_fe_mul(&s2, &b->y, &z12);
+    p521_fe_mul(&s2, &s2, &az);
+    p521_fe_sub(&h, &u2, &a->x, P521_GEJ_X_MAGNITUDE_MAX);
+    p521_fe_sub(&rr, &s2, &a->y, P521_GEJ_Y_MAGNITUDE_MAX);
+    if (p521_fe_normalizes_to_zero_var(&h)) {
+        if (p521_fe_normalizes_to_zero_var(&rr)) {
+            p521_gej_double_z_var(r, a, z_sq);
+        } else {
+            p521_gej_set_infinity(r);
+        }
+        return;
+    }
+    r->infinity = 0;
+    p521_fe_normalize_weak(&h);
+    p521_fe_normalize_weak(&rr);
+    p521_fe_sqr(&hh, &h);
+    i_fe = hh;
+    p521_fe_mul_int(&i_fe, 4);
+    p521_fe_mul(&j_fe, &h, &i_fe);
+    p521_fe_mul_int(&rr, 2);
+    p521_fe_mul(&v, &a->x, &i_fe);
+    p521_fe_sqr(&r->x, &rr);
+    t1 = v;
+    p521_fe_mul_int(&t1, 2);
+    p521_fe_add(&t1, &j_fe);
+    p521_fe_sub(&r->x, &r->x, &t1, 3);
+    p521_fe_normalize_weak(&r->x);
+    p521_fe_sub(&t1, &v, &r->x, 1);
+    p521_fe_mul(&t1, &t1, &rr);
+    p521_fe_mul(&t2, &a->y, &j_fe);
+    p521_fe_mul_int(&t2, 2);
+    p521_fe_sub(&r->y, &t1, &t2, 2);
+    /* Z3 = (a->z + h)^2 - a->z^2 - h^2 = 2 * a->z * h (stays in E'(z) coordinates). */
+    p521_fe_mul(&r->z, &a->z, &h);
+    p521_fe_mul_int(&r->z, 2);
+    p521_fe_normalize_weak(&r->z);
     P521_GEJ_VERIFY(r);
 }
 

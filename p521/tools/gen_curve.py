@@ -45,37 +45,100 @@ def check_bounds():
     assert 20 * L32["R"] + L32["TOP"] == 521
     assert (1 << (L32["N"] * L32["R"])) % p == L32["FOLD"]
 
-    # 64-bit 4+5 Karatsuba mul (66 products) & direct sqr (45 products) bounds at MUL_MAG = 8.
+    # 64-bit 3x3 Karatsuba mul (54 products) & direct sqr (45 products) bounds at MUL_MAG = 8.
     # Unnormalized limbs at magnitude m satisfy limb[i] <= 2 * m * M_i.
     a64 = [2 * MUL_MAG * ((1 << 58) - 1)] * 8 + [2 * MUL_MAG * ((1 << 57) - 1)]
     # Pre-doubled d[i] = 2*a[i] < 2^63; pre-quadrupled q[i] = 4*a[i] < 2^64.
     assert max(4 * x for x in a64) < (1 << 64)
-    # 4+5 Karatsuba sum digits x_sum[0..3] = a[i] + a[i+4], x_sum[4] = a[8]:
-    xs64 = [a64[i] + a64[i + 4] for i in range(4)] + [a64[8]]
-    assert max(xs64) < (1 << 64), "64-bit Karatsuba sum overflow"
-    lo64 = [0] * 9
-    hi64 = [0] * 9
-    cr64 = [0] * 9
-    for i in range(4):
-        for j in range(4):
-            lo64[i + j] += a64[i] * a64[j]
-    for i in range(5):
-        for j in range(5):
-            hi64[i + j] += a64[i + 4] * a64[j + 4]
-            cr64[i + j] += xs64[i] * xs64[j]
-    assert max(cr64) < (1 << 128), "64-bit Karatsuba cross_raw overflow"
-    assert all(cr64[k] >= lo64[k] + hi64[k] for k in range(9))
-    cross64 = [cr64[k] - lo64[k] - hi64[k] for k in range(9)]
-    out64 = [0] * 9
-    for k in range(4):
-        out64[k] = lo64[k] + 2 * (cross64[k + 5] + hi64[k + 1])
-    for k in range(4, 8):
-        out64[k] = lo64[k] + cross64[k - 4] + 2 * hi64[k + 1]
-    out64[8] = cross64[4] + hi64[0]
+    # 3x3 Karatsuba sum digits s_ij[k] = a[3*i+k] + a[3*j+k] < 2^63:
+    sa01 = [a64[k] + a64[k + 3] for k in range(3)]
+    sa02 = [a64[k] + a64[k + 6] for k in range(3)]
+    sa12 = [a64[k + 3] + a64[k + 6] for k in range(3)]
+    assert max(sa01 + sa02 + sa12) < (1 << 63), "64-bit 3x3 Karatsuba sum overflow"
+
+    def mul3(x, y):
+        acc3 = [0] * 5
+        for ii in range(3):
+            for jj in range(3):
+                acc3[ii + jj] += x[ii] * y[jj]
+        return acc3
+
+    p0 = mul3(a64[0:3], a64[0:3])
+    p1 = mul3(a64[3:6], a64[3:6])
+    p2 = mul3(a64[6:9], a64[6:9])
+    r01 = mul3(sa01, sa01)
+    r02 = mul3(sa02, sa02)
+    r12 = mul3(sa12, sa12)
+    assert max(r01 + r02 + r12) <= (3 << 126), "64-bit 3x3 Karatsuba raw col exceeds 75% of 2^128"
+    assert all(r01[k] >= p0[k] + p1[k] for k in range(5))  # algebraic: cross terms >= 0
+    assert all(r02[k] >= p0[k] + p2[k] for k in range(5))
+    assert all(r12[k] >= p1[k] + p2[k] for k in range(5))
+    q01 = [r01[k] - p0[k] - p1[k] for k in range(5)]
+    q02 = [r02[k] - p0[k] - p2[k] for k in range(5)]
+    q12 = [r12[k] - p1[k] - p2[k] for k in range(5)]
+    # Pre-shift bundles fed to (<< 1) / p521_u128_add2 must stay < 2^127.
+    assert p1[3] + q02[3] + q12[0] < (1 << 127)
+    assert p1[4] + q02[4] + q12[1] < (1 << 127)
+    assert q12[2] < (1 << 127)
+    assert q12[3] + p2[0] < (1 << 127)
+    assert q12[4] + p2[1] < (1 << 127)
+    assert p2[2] < (1 << 127) and p2[3] < (1 << 127) and p2[4] < (1 << 127)
+    out64 = [
+        p0[0] + 2 * (p1[3] + q02[3] + q12[0]),
+        p0[1] + 2 * (p1[4] + q02[4] + q12[1]),
+        p0[2] + 2 * q12[2],
+        p0[3] + q01[0] + 2 * (q12[3] + p2[0]),
+        p0[4] + q01[1] + 2 * (q12[4] + p2[1]),
+        q01[2] + 2 * p2[2],
+        q01[3] + p1[0] + q02[0] + 2 * p2[3],
+        q01[4] + p1[1] + q02[1] + 2 * p2[4],
+        p1[2] + q02[2],
+    ]
+    # Verify folded columns match direct schoolbook convolution mod (2^522 - 2)
+    # on both worst-case bounds and asymmetric distinct-limb (a != b) vectors.
+    def fold_cols(xv, yv):
+        def m3(u, v):
+            acc3 = [0] * 5
+            for ii in range(3):
+                for jj in range(3):
+                    acc3[ii + jj] += u[ii] * v[jj]
+            return acc3
+        p0v, p1v, p2v = m3(xv[0:3], yv[0:3]), m3(xv[3:6], yv[3:6]), m3(xv[6:9], yv[6:9])
+        s01x = [xv[k] + xv[k + 3] for k in range(3)]
+        s01y = [yv[k] + yv[k + 3] for k in range(3)]
+        s02x = [xv[k] + xv[k + 6] for k in range(3)]
+        s02y = [yv[k] + yv[k + 6] for k in range(3)]
+        s12x = [xv[k + 3] + xv[k + 6] for k in range(3)]
+        s12y = [yv[k + 3] + yv[k + 6] for k in range(3)]
+        q01v = [m3(s01x, s01y)[k] - p0v[k] - p1v[k] for k in range(5)]
+        q02v = [m3(s02x, s02y)[k] - p0v[k] - p2v[k] for k in range(5)]
+        q12v = [m3(s12x, s12y)[k] - p1v[k] - p2v[k] for k in range(5)]
+        return [
+            p0v[0] + 2 * (p1v[3] + q02v[3] + q12v[0]),
+            p0v[1] + 2 * (p1v[4] + q02v[4] + q12v[1]),
+            p0v[2] + 2 * q12v[2],
+            p0v[3] + q01v[0] + 2 * (q12v[3] + p2v[0]),
+            p0v[4] + q01v[1] + 2 * (q12v[4] + p2v[1]),
+            q01v[2] + 2 * p2v[2],
+            q01v[3] + p1v[0] + q02v[0] + 2 * p2v[3],
+            q01v[4] + p1v[1] + q02v[1] + 2 * p2v[4],
+            p1v[2] + q02v[2],
+        ]
+
+    for xv, yv in (
+        (a64, a64),
+        ([11 + 7 * k for k in range(9)], [101 + 13 * k * k for k in range(9)]),
+        ([1 << (5 + 5 * k) for k in range(9)], [(1 << 50) - 3 * k - 1 for k in range(9)]),
+    ):
+        sb64 = [0] * 9
+        for ii in range(9):
+            for jj in range(9):
+                sb64[(ii + jj) % 9] += (2 if ii + jj >= 9 else 1) * xv[ii] * yv[jj]
+        assert fold_cols(xv, yv) == sb64, "64-bit 3x3 Karatsuba fold mismatch vs schoolbook"
     carry = 0
     for k in range(9):
         col = carry + out64[k]
-        assert col < (1 << 128), f"64-bit col {k} overflow: {col.bit_length()} bits"
+        assert col <= (15 << 124), f"64-bit col {k} exceeds 93.75% of 2^128: {col.bit_length()} bits"
         carry = col >> (57 if k == 8 else 58)
     # Final fold in uint128: c += t0; t0 = c & M; c >>= 58; t1 += (uint64_t)c
     c_fold = carry + ((1 << 58) - 1)
@@ -268,20 +331,20 @@ def emit_secp521r1_h():
 
 
 def emit_mul64():
-    """Emit straight-line 9x58 4+5 Karatsuba mul (66 products) and direct sqr (45 products)
+    """Emit straight-line 9x58 3x3 Karatsuba mul (54 products) and direct sqr (45 products)
     for native __int128 and int128_struct.
 
-    The 4+5 Karatsuba split for P-521 9x58 field multiplication is adapted from
-    earonesty/libsecp521r1 (Copyright (c) 2026 Erik Aronesty, MIT license;
-    see p521/LICENSES/earonesty-libsecp521r1-MIT.txt).
+    A = A0 + A1*X^3 + A2*X^6, B = B0 + B1*X^3 + B2*X^6 (X = 2^58, X^3 = 2^174, X^9 = 2^522 == 2 mod p).
+    Six 3x3 limb products (P0, P1, P2, Q01, Q02, Q12) reduce 64-bit multiplication from
+    66 (4+5 Karatsuba) to 54 products with zero bias terms at full MUL_MAG = 8.
     """
     out = []
     # ---- Native __int128 path ----
-    out.append("/* 4+5 Karatsuba field multiplication schedule adapted from earonesty/libsecp521r1")
-    out.append(" * (Copyright (c) 2026 Erik Aronesty, MIT license; see p521/LICENSES/earonesty-libsecp521r1-MIT.txt).")
+    out.append("/* 3x3 Karatsuba field multiplication (54 products, X = 2^58, X^9 = 2^522 == 2 mod p).")
     out.append(" * Invariant: at contractual max input magnitude 8 (limbs <= 16*M, top <= 16*MTOP),")
-    out.append(" * Karatsuba sum digits stay < 2^63, cross-product columns stay < 2^128, and")
-    out.append(" * folded accumulator rows stay <= 93.75% of 2^128. Re-verified in check_bounds(). */")
+    out.append(" * sum digits stay < 2^63, raw 3x3 columns stay <= 75% of 2^128, cross-product")
+    out.append(" * subtractions never underflow, and folded accumulator rows stay <= 93.75% of 2^128.")
+    out.append(" * Re-verified analytically in p521/tools/gen_curve.py check_bounds(). */")
     out.append("#if defined(SECP256K1_INT128_NATIVE)")
     out.append("static void p521_fe_mul_inner(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
     out.append("    const uint64_t M = 0x03ffffffffffffffULL;")
@@ -290,44 +353,45 @@ def emit_mul64():
     out.append("                   a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8];")
     out.append("    const uint64_t b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4],")
     out.append("                   b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8];")
-    out.append("    const uint64_t xs0 = a0 + a4, xs1 = a1 + a5, xs2 = a2 + a6, xs3 = a3 + a7, xs4 = a8;")
-    out.append("    const uint64_t ys0 = b0 + b4, ys1 = b1 + b5, ys2 = b2 + b6, ys3 = b3 + b7, ys4 = b8;")
-    out.append("    secp256k1_uint128 lo0, lo1, lo2, lo3, lo4, lo5, lo6;")
-    out.append("    secp256k1_uint128 hi0, hi1, hi2, hi3, hi4, hi5, hi6, hi7, hi8;")
-    out.append("    secp256k1_uint128 cr0, cr1, cr2, cr3, cr4, cr5, cr6, cr7, cr8;")
+    out.append("    const uint64_t sa01_0 = a0 + a3, sa01_1 = a1 + a4, sa01_2 = a2 + a5;")
+    out.append("    const uint64_t sb01_0 = b0 + b3, sb01_1 = b1 + b4, sb01_2 = b2 + b5;")
+    out.append("    const uint64_t sa02_0 = a0 + a6, sa02_1 = a1 + a7, sa02_2 = a2 + a8;")
+    out.append("    const uint64_t sb02_0 = b0 + b6, sb02_1 = b1 + b7, sb02_2 = b2 + b8;")
+    out.append("    const uint64_t sa12_0 = a3 + a6, sa12_1 = a4 + a7, sa12_2 = a5 + a8;")
+    out.append("    const uint64_t sb12_0 = b3 + b6, sb12_1 = b4 + b7, sb12_2 = b5 + b8;")
+    out.append("    secp256k1_uint128 p0_0, p0_1, p0_2, p0_3, p0_4;")
+    out.append("    secp256k1_uint128 p1_0, p1_1, p1_2, p1_3, p1_4;")
+    out.append("    secp256k1_uint128 p2_0, p2_1, p2_2, p2_3, p2_4;")
+    out.append("    secp256k1_uint128 q01_0, q01_1, q01_2, q01_3, q01_4;")
+    out.append("    secp256k1_uint128 q02_0, q02_1, q02_2, q02_3, q02_4;")
+    out.append("    secp256k1_uint128 q12_0, q12_1, q12_2, q12_3, q12_4;")
     out.append("    uint64_t t0, t1, t2, t3, t4, t5, t6, t7, t8;")
     out.append("    secp256k1_uint128 c;")
-    # 4x4 low product (16 muls, cols 0..6)
-    for k in range(7):
-        terms = [f"(secp256k1_uint128)a{i} * b{k - i}" for i in range(4) if 0 <= k - i < 4]
-        out.append(f"    lo{k} = {' + '.join(terms)};")
-    # 5x5 high product (25 muls, cols 0..8)
-    for k in range(9):
-        terms = [f"(secp256k1_uint128)a{i + 4} * b{k - i + 4}" for i in range(5) if 0 <= k - i < 5]
-        out.append(f"    hi{k} = {' + '.join(terms)};")
-    # 5x5 sum product (25 muls, cols 0..8), minus lo + hi
-    for k in range(9):
-        terms = [f"(secp256k1_uint128)xs{i} * ys{k - i}" for i in range(5) if 0 <= k - i < 5]
-        sub = f"lo{k} + hi{k}" if k < 7 else f"hi{k}"
-        out.append(f"    cr{k} = {' + '.join(terms)} - ({sub});")
-    # Assemble folded columns with B^9 = 2^522 == 2 (mod p) and propagate carries
-    out.append("    c = lo0 + ((cr5 + hi1) << 1);")
+    for idx, off in ((0, 0), (1, 3), (2, 6)):
+        for k in range(5):
+            terms = [f"(secp256k1_uint128)a{i + off} * b{k - i + off}" for i in range(3) if 0 <= k - i < 3]
+            out.append(f"    p{idx}_{k} = {' + '.join(terms)};")
+    for tag, i0, i1 in (("01", 0, 1), ("02", 0, 2), ("12", 1, 2)):
+        for k in range(5):
+            terms = [f"(secp256k1_uint128)sa{tag}_{i} * sb{tag}_{k - i}" for i in range(3) if 0 <= k - i < 3]
+            out.append(f"    q{tag}_{k} = {' + '.join(terms)} - (p{i0}_{k} + p{i1}_{k});")
+    out.append("    c = p0_0 + ((p1_3 + q02_3 + q12_0) << 1);")
     out.append("    t0 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo1 + ((cr6 + hi2) << 1);")
+    out.append("    c += p0_1 + ((p1_4 + q02_4 + q12_1) << 1);")
     out.append("    t1 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo2 + ((cr7 + hi3) << 1);")
+    out.append("    c += p0_2 + (q12_2 << 1);")
     out.append("    t2 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo3 + ((cr8 + hi4) << 1);")
+    out.append("    c += p0_3 + q01_0 + ((q12_3 + p2_0) << 1);")
     out.append("    t3 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo4 + cr0 + (hi5 << 1);")
+    out.append("    c += p0_4 + q01_1 + ((q12_4 + p2_1) << 1);")
     out.append("    t4 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo5 + cr1 + (hi6 << 1);")
+    out.append("    c += q01_2 + (p2_2 << 1);")
     out.append("    t5 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += lo6 + cr2 + (hi7 << 1);")
+    out.append("    c += q01_3 + p1_0 + q02_0 + (p2_3 << 1);")
     out.append("    t6 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += cr3 + (hi8 << 1);")
+    out.append("    c += q01_4 + p1_1 + q02_1 + (p2_4 << 1);")
     out.append("    t7 = (uint64_t)c & M; c >>= 58;")
-    out.append("    c += cr4 + hi0;")
+    out.append("    c += p1_2 + q02_2;")
     out.append("    t8 = (uint64_t)c & MTOP; c >>= 57;")
     out.append("    c += t0; t0 = (uint64_t)c & M; t1 += (uint64_t)(c >> 58);")
     out.append("    r[0] = t0; r[1] = t1; r[2] = t2; r[3] = t3; r[4] = t4;")
@@ -366,7 +430,7 @@ def emit_mul64():
     out.append("    r[5] = t5; r[6] = t6; r[7] = t7; r[8] = t8;")
     out.append("}")
     out.append("#else /* SECP256K1_INT128_STRUCT */")
-    # ---- Struct uint128 path (MSVC x64 / portable 64-bit) with 4+5 Karatsuba ----
+    # ---- Struct uint128 path (MSVC x64 / portable 64-bit) with 3x3 Karatsuba ----
     out.append("static SECP256K1_INLINE void p521_u128_add(secp256k1_uint128 *r, const secp256k1_uint128 *a) {")
     out.append("    r->lo += a->lo;")
     out.append("    r->hi += a->hi + (r->lo < a->lo);")
@@ -389,45 +453,45 @@ def emit_mul64():
     out.append("                   a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8];")
     out.append("    const uint64_t b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4],")
     out.append("                   b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8];")
-    out.append("    const uint64_t xs0 = a0 + a4, xs1 = a1 + a5, xs2 = a2 + a6, xs3 = a3 + a7, xs4 = a8;")
-    out.append("    const uint64_t ys0 = b0 + b4, ys1 = b1 + b5, ys2 = b2 + b6, ys3 = b3 + b7, ys4 = b8;")
-    out.append("    secp256k1_uint128 lo[7], hi[9], cr[9], c;")
+    out.append("    const uint64_t sa01_0 = a0 + a3, sa01_1 = a1 + a4, sa01_2 = a2 + a5;")
+    out.append("    const uint64_t sb01_0 = b0 + b3, sb01_1 = b1 + b4, sb01_2 = b2 + b5;")
+    out.append("    const uint64_t sa02_0 = a0 + a6, sa02_1 = a1 + a7, sa02_2 = a2 + a8;")
+    out.append("    const uint64_t sb02_0 = b0 + b6, sb02_1 = b1 + b7, sb02_2 = b2 + b8;")
+    out.append("    const uint64_t sa12_0 = a3 + a6, sa12_1 = a4 + a7, sa12_2 = a5 + a8;")
+    out.append("    const uint64_t sb12_0 = b3 + b6, sb12_1 = b4 + b7, sb12_2 = b5 + b8;")
+    out.append("    secp256k1_uint128 p0[5], p1[5], p2[5], q01[5], q02[5], q12[5], c;")
     out.append("    uint64_t t0, t1, t2, t3, t4, t5, t6, t7, t8;")
-    for k in range(7):
-        pairs = [(i, k - i) for i in range(4) if 0 <= k - i < 4]
-        out.append(f"    secp256k1_u128_mul(&lo[{k}], a{pairs[0][0]}, b{pairs[0][1]});")
-        for i, j in pairs[1:]:
-            out.append(f"    secp256k1_u128_accum_mul(&lo[{k}], a{i}, b{j});")
-    for k in range(9):
-        pairs = [(i + 4, k - i + 4) for i in range(5) if 0 <= k - i < 5]
-        out.append(f"    secp256k1_u128_mul(&hi[{k}], a{pairs[0][0]}, b{pairs[0][1]});")
-        for i, j in pairs[1:]:
-            out.append(f"    secp256k1_u128_accum_mul(&hi[{k}], a{i}, b{j});")
-    for k in range(9):
-        pairs = [(i, k - i) for i in range(5) if 0 <= k - i < 5]
-        out.append(f"    secp256k1_u128_mul(&cr[{k}], xs{pairs[0][0]}, ys{pairs[0][1]});")
-        for i, j in pairs[1:]:
-            out.append(f"    secp256k1_u128_accum_mul(&cr[{k}], xs{i}, ys{j});")
-        if k < 7:
-            out.append(f"    p521_u128_sub(&cr[{k}], &lo[{k}]);")
-        out.append(f"    p521_u128_sub(&cr[{k}], &hi[{k}]);")
-    out.append("    c = lo[0]; p521_u128_add2(&c, &cr[5]); p521_u128_add2(&c, &hi[1]);")
+    for idx, off in ((0, 0), (1, 3), (2, 6)):
+        for k in range(5):
+            pairs = [(i + off, k - i + off) for i in range(3) if 0 <= k - i < 3]
+            out.append(f"    secp256k1_u128_mul(&p{idx}[{k}], a{pairs[0][0]}, b{pairs[0][1]});")
+            for i, j in pairs[1:]:
+                out.append(f"    secp256k1_u128_accum_mul(&p{idx}[{k}], a{i}, b{j});")
+    for tag, i0, i1 in (("01", 0, 1), ("02", 0, 2), ("12", 1, 2)):
+        for k in range(5):
+            pairs = [(i, k - i) for i in range(3) if 0 <= k - i < 3]
+            out.append(f"    secp256k1_u128_mul(&q{tag}[{k}], sa{tag}_{pairs[0][0]}, sb{tag}_{pairs[0][1]});")
+            for i, j in pairs[1:]:
+                out.append(f"    secp256k1_u128_accum_mul(&q{tag}[{k}], sa{tag}_{i}, sb{tag}_{j});")
+            out.append(f"    p521_u128_sub(&q{tag}[{k}], &p{i0}[{k}]);")
+            out.append(f"    p521_u128_sub(&q{tag}[{k}], &p{i1}[{k}]);")
+    out.append("    c = p0[0]; p521_u128_add2(&c, &p1[3]); p521_u128_add2(&c, &q02[3]); p521_u128_add2(&c, &q12[0]);")
     out.append("    t0 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[1]); p521_u128_add2(&c, &cr[6]); p521_u128_add2(&c, &hi[2]);")
+    out.append("    p521_u128_add(&c, &p0[1]); p521_u128_add2(&c, &p1[4]); p521_u128_add2(&c, &q02[4]); p521_u128_add2(&c, &q12[1]);")
     out.append("    t1 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[2]); p521_u128_add2(&c, &cr[7]); p521_u128_add2(&c, &hi[3]);")
+    out.append("    p521_u128_add(&c, &p0[2]); p521_u128_add2(&c, &q12[2]);")
     out.append("    t2 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[3]); p521_u128_add2(&c, &cr[8]); p521_u128_add2(&c, &hi[4]);")
+    out.append("    p521_u128_add(&c, &p0[3]); p521_u128_add(&c, &q01[0]); p521_u128_add2(&c, &q12[3]); p521_u128_add2(&c, &p2[0]);")
     out.append("    t3 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[4]); p521_u128_add(&c, &cr[0]); p521_u128_add2(&c, &hi[5]);")
+    out.append("    p521_u128_add(&c, &p0[4]); p521_u128_add(&c, &q01[1]); p521_u128_add2(&c, &q12[4]); p521_u128_add2(&c, &p2[1]);")
     out.append("    t4 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[5]); p521_u128_add(&c, &cr[1]); p521_u128_add2(&c, &hi[6]);")
+    out.append("    p521_u128_add(&c, &q01[2]); p521_u128_add2(&c, &p2[2]);")
     out.append("    t5 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &lo[6]); p521_u128_add(&c, &cr[2]); p521_u128_add2(&c, &hi[7]);")
+    out.append("    p521_u128_add(&c, &q01[3]); p521_u128_add(&c, &p1[0]); p521_u128_add(&c, &q02[0]); p521_u128_add2(&c, &p2[3]);")
     out.append("    t6 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &cr[3]); p521_u128_add2(&c, &hi[8]);")
+    out.append("    p521_u128_add(&c, &q01[4]); p521_u128_add(&c, &p1[1]); p521_u128_add(&c, &q02[1]); p521_u128_add2(&c, &p2[4]);")
     out.append("    t7 = secp256k1_u128_to_u64(&c) & M; secp256k1_u128_rshift(&c, 58);")
-    out.append("    p521_u128_add(&c, &cr[4]); p521_u128_add(&c, &hi[0]);")
+    out.append("    p521_u128_add(&c, &p1[2]); p521_u128_add(&c, &q02[2]);")
     out.append("    t8 = secp256k1_u128_to_u64(&c) & MTOP; secp256k1_u128_rshift(&c, 57);")
     out.append("    secp256k1_u128_accum_u64(&c, t0); t0 = secp256k1_u128_to_u64(&c) & M;")
     out.append("    secp256k1_u128_rshift(&c, 58); t1 += secp256k1_u128_to_u64(&c);")

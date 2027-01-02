@@ -111,6 +111,11 @@ static void p521_fe_add(p521_fe *r, const p521_fe *a);
 static void p521_fe_mul(p521_fe *r, const p521_fe *a, const p521_fe * SECP256K1_RESTRICT b);
 static void p521_fe_sqr(p521_fe *r, const p521_fe *a);
 static int p521_fe_sqrt(p521_fe * SECP256K1_RESTRICT r, const p521_fe * SECP256K1_RESTRICT a);
+/* 2-way interleaved field square root. Outputs r0/r1 must be distinct and
+ * must not alias a0/a1. Returns 1 iff both lanes are quadratic residues; on 0
+ * outputs are unspecified. */
+static int p521_fe_sqrt_2way(p521_fe * SECP256K1_RESTRICT r0, p521_fe * SECP256K1_RESTRICT r1,
+                             const p521_fe * SECP256K1_RESTRICT a0, const p521_fe * SECP256K1_RESTRICT a1);
 static void p521_fe_inv(p521_fe *r, const p521_fe *a);
 static void p521_fe_inv_var(p521_fe *r, const p521_fe *a);
 static int p521_fe_is_square_var(const p521_fe *x);

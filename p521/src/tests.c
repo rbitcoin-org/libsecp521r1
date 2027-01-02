@@ -146,6 +146,22 @@ static void run_field_tests(void) {
         p521_fe_sqr(&prod, &b8);
         CHECK(p521_fe_equal(&prod, &prod_norm));
 
+        /* Asymmetric non-zero magnitude-8 multiplication (exercises every folded column). */
+        {
+            p521_fe b7, na, nb, ma, mb, got, exp;
+            p521_fe_get_bounds(&b7, 7);
+            random_fe(&na);
+            random_fe(&nb);
+            ma = b7; p521_fe_add(&ma, &na);
+            mb = b7; p521_fe_add(&mb, &nb);
+            p521_fe_mul(&got, &ma, &mb);
+            p521_fe_mul(&exp, &na, &nb);
+            CHECK(p521_fe_equal(&got, &exp));
+            p521_fe_sqr(&got, &ma);
+            p521_fe_sqr(&exp, &na);
+            CHECK(p521_fe_equal(&got, &exp));
+        }
+
         p521_fe_get_bounds(&b16, 16);
         c = b16; p521_fe_half(&c);
         d = c; p521_fe_add(&d, &c);
@@ -501,6 +517,44 @@ static void run_group_tests(void) {
         CHECK(p521_ge_x_on_curve_var(&zero) == 1);
         CHECK(p521_ge_set_xo_var(&p0, &zero, 0) == 1);
         CHECK(p521_ge_is_valid_var(&p0));
+        /* 2-way sqrt and 2-way ge_set_xo_2way_var edge cases (QR/NQR, zero, x=0, odd/even). */
+        {
+            p521_fe neg1, sq_r0, sq_r1, sq_ref, tmp_r, bad_x;
+            p521_ge q0, q1;
+            p521_ge g_cp = p521_ge_const_g;
+            p521_fe_negate(&neg1, &p521_fe_one, 1);
+            p521_fe_normalize_var(&neg1);
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &p521_fe_one, &zero) == 1);
+            CHECK(p521_fe_sqrt(&sq_ref, &p521_fe_one) == 1 && p521_fe_equal(&sq_r0, &sq_ref));
+            CHECK(p521_fe_normalizes_to_zero_var(&sq_r1));
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &zero, &p521_fe_one) == 1);
+            CHECK(p521_fe_normalizes_to_zero_var(&sq_r0) && p521_fe_equal(&sq_r1, &sq_ref));
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &neg1, &p521_fe_one) == 0);
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &p521_fe_one, &neg1) == 0);
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &neg1, &neg1) == 0);
+            p521_fe_sqr(&tmp_r, &p0.y);
+            CHECK(p521_fe_sqrt_2way(&sq_r0, &sq_r1, &tmp_r, &p521_fe_one) == 1);
+            CHECK(p521_fe_sqrt(&sq_ref, &tmp_r) == 1 && p521_fe_equal(&sq_r0, &sq_ref));
+
+            p521_fe_set_int(&bad_x, 3); /* off-curve x = 3 */
+            p521_fe_normalize_var(&g_cp.y);
+            {
+                int o0, o1;
+                p521_ge neg_p0, neg_g;
+                p521_ge_neg(&neg_p0, &p0);
+                p521_ge_neg(&neg_g, &g_cp);
+                for (o0 = 0; o0 <= 1; o0++) {
+                    for (o1 = 0; o1 <= 1; o1++) {
+                        int g_odd = p521_fe_is_odd(&g_cp.y);
+                        CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &zero, o0, &g_cp.x, o1) == 1);
+                        CHECK(p521_ge_eq_var(&q0, o0 ? &neg_p0 : &p0));
+                        CHECK(p521_ge_eq_var(&q1, (o1 == g_odd) ? &g_cp : &neg_g));
+                    }
+                }
+            }
+            CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &bad_x, 0, &g_cp.x, 0) == 0);
+            CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &zero, 0, &bad_x, 0) == 0);
+        }
         CHECK(p521_fe_set_bytes_limit(&y0, p521_x0_y));
         CHECK(p521_fe_equal(&p0.y, &y0));
 

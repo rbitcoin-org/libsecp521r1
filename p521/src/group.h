@@ -39,6 +39,11 @@ typedef struct {
 
 static void p521_ge_set_xy(p521_ge *r, const p521_fe *x, const p521_fe *y);
 static int p521_ge_set_xo_var(p521_ge *r, const p521_fe *x, int odd);
+/* Parse two (x, y-parity) points via 2-way interleaved square root. Outputs
+ * r0/r1 must be distinct. Returns 1 iff both succeed; on 0 outputs are unspecified. */
+static int p521_ge_set_xo_2way_var(p521_ge *r0, p521_ge *r1,
+                                   const p521_fe *x0, int odd0,
+                                   const p521_fe *x1, int odd1);
 static int p521_ge_x_on_curve_var(const p521_fe *x);
 static int p521_ge_x_frac_on_curve_var(const p521_fe *xn, const p521_fe *xd);
 static int p521_ge_is_infinity(const p521_ge *a);
@@ -72,6 +77,7 @@ static int p521_gej_is_infinity(const p521_gej *a);
 static void p521_gej_double(p521_gej *r, const p521_gej *a);
 static void p521_gej_double_var(p521_gej *r, const p521_gej *a, p521_fe *rzr);
 static void p521_gej_tangent_double_n(p521_gej *r, int count);
+static void p521_gej_tangent_double_n_var(p521_gej *r, int count, const p521_fe *z_sq);
 static void p521_gej_add_ct(p521_gej *r, const p521_gej *a, const p521_gej *b);
 static void p521_gej_add_var(p521_gej *r, const p521_gej *a, const p521_gej *b, p521_fe *rzr);
 static void p521_gej_add_ge(p521_gej *r, const p521_gej *a, const p521_ge *b);

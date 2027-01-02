@@ -492,6 +492,31 @@ static int p521_schnorrsig_batch_cb(p521_scalar *sc, p521_ge *pt, size_t idx, vo
     return 1;
 }
 
+#ifndef EXHAUSTIVE_TEST_ORDER
+typedef struct {
+    const p521_ge *pts;
+    const p521_scalar *scs;
+} p521_schnorr_arr_cb_data;
+
+static int p521_schnorr_arr_cb(p521_scalar *sc, p521_ge *pt, size_t idx, void *data) {
+    const p521_schnorr_arr_cb_data *d = (const p521_schnorr_arr_cb_data *)data;
+    *sc = d->scs[idx];
+    *pt = d->pts[idx];
+    return 1;
+}
+
+static int p521_schnorr_pk_idx_cmp(const void *a, const void *b, void *data) {
+    size_t ia = *(const size_t *)a;
+    size_t ib = *(const size_t *)b;
+    const unsigned char *pks = (const unsigned char *)data;
+    int c = memcmp(pks + ia * 66U, pks + ib * 66U, 66U);
+    if (c != 0) {
+        return c;
+    }
+    return (ia < ib) ? -1 : ((ia > ib) ? 1 : 0);
+}
+#endif
+
 int secp521r1_schnorrsig_verify_batch(
     const secp521r1_context *ctx,
     secp521r1_scratch_space *scratch,
@@ -543,6 +568,129 @@ int secp521r1_schnorrsig_verify_batch(
         }
         return 1;
     }
+
+#ifndef EXHAUSTIVE_TEST_ORDER
+    /* Fast single-pass prep + pubkey deduplication + batched-affine comb MSM.
+     * Pre-check total scratch before Pass 1 so undersized callers go directly
+     * to Co-Z Strauss without wasting a parse pass. On comb x-collision, call
+     * Co-Z Strauss directly over the prepared (msm_pts, msm_scs) without
+     * re-decompressing R_i or re-hashing challenges. */
+    if (n_sigs >= 8 && n_sigs <= ((size_t)P521_ECMULT_MAX_POINTS_PER_BATCH) / 2) {
+        size_t prep_bytes = n_sigs * (132U + sizeof(p521_ge) + sizeof(p521_scalar) + sizeof(size_t))
+                          + (2 * n_sigs) * (sizeof(p521_ge) + sizeof(p521_scalar));
+        size_t total_need = prep_bytes + p521_batch_comb_min_scratch_bytes(2 * n_sigs);
+        if (secp256k1_scratch_max_allocation(&ctx->error_callback, scratch, 7 + P521_BATCH_COMB_SCRATCH_OBJECTS) >= total_need) {
+            size_t cp = secp256k1_scratch_checkpoint(&ctx->error_callback, scratch);
+            unsigned char *pk_enc = (unsigned char *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, n_sigs * 66U);
+            unsigned char *r_enc = (unsigned char *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, n_sigs * 66U);
+            p521_ge *P_ge = (p521_ge *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, n_sigs * sizeof(p521_ge));
+            p521_scalar *ae_sc = (p521_scalar *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, n_sigs * sizeof(p521_scalar));
+            size_t *pk_order = (size_t *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, n_sigs * sizeof(size_t));
+            p521_ge *msm_pts = (p521_ge *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, (2 * n_sigs) * sizeof(p521_ge));
+            p521_scalar *msm_scs = (p521_scalar *)secp256k1_scratch_alloc(&ctx->error_callback, scratch, (2 * n_sigs) * sizeof(p521_scalar));
+
+            if (pk_enc != NULL && r_enc != NULL && P_ge != NULL && ae_sc != NULL &&
+                pk_order != NULL && msm_pts != NULL && msm_scs != NULL) {
+                size_t m = n_sigs;
+                int ok_msm;
+                /* Pass 1: validate pubkeys & sig headers/s, serialize pk_enc once, hash transcript. */
+                secp256k1_sha256_initialize(&sha);
+                p521_scalar_set_int(&s_acc, 0);
+                for (i = 0; i < n_sigs; i++) {
+                    p521_fe rx_unused;
+                    p521_scalar s_i;
+                    int y_r_odd_unused = 0;
+                    unsigned char len_be[8];
+                    if (!secp521r1_pubkey_load(ctx, &P_ge[i], pubkeys[i]) ||
+                        !p521_eckey_pubkey_serialize_packed(&P_ge[i], pk_enc + i * 66U) ||
+                        !p521_schnorr_unpack_sig_fields(r_enc + i * 66U, &rx_unused, &y_r_odd_unused, &s_i, sigs131[i])) {
+                        secp256k1_sha256_clear(&sha);
+                        secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+                        return 0;
+                    }
+                    secp256k1_write_be64(len_be, (uint64_t)msglens[i]);
+                    secp256k1_sha256_write(&ctx->hash_ctx, &sha, pk_enc + i * 66U, 66);
+                    secp256k1_sha256_write(&ctx->hash_ctx, &sha, sigs131[i], 131);
+                    secp256k1_sha256_write(&ctx->hash_ctx, &sha, len_be, 8);
+                    if (msglens[i] > 0) {
+                        secp256k1_sha256_write(&ctx->hash_ctx, &sha, msgs[i], msglens[i]);
+                    }
+                    msm_scs[i] = s_i; /* temporarily stash s_i before randomizers are ready */
+                    pk_order[i] = i;
+                }
+                secp256k1_sha256_finalize(&ctx->hash_ctx, &sha, d.seed32);
+                secp256k1_sha256_clear(&sha);
+
+                d.ctx = ctx;
+                d.cached_ctr = 0;
+                d.has_blk = 0;
+
+                /* Pass 2a: decompress R_i in 2-way interleaved pairs into msm_pts[0..n_sigs-1]. */
+                for (i = 0; i + 1 < n_sigs; i += 2) {
+                    if (!p521_eckey_pubkey_parse_packed_2way(&msm_pts[i], &msm_pts[i + 1],
+                                                             r_enc + i * 66U, r_enc + (i + 1) * 66U)) {
+                        secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+                        return 0;
+                    }
+                }
+                if (i < n_sigs) {
+                    if (!p521_eckey_pubkey_parse_packed(&msm_pts[i], r_enc + i * 66U)) {
+                        secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+                        return 0;
+                    }
+                }
+
+                /* Pass 2b: generate randomizers a_i, accumulate s_acc, compute e_i/ae_i, negate R_i. */
+                for (i = 0; i < n_sigs; i++) {
+                    p521_scalar a_i, e_i, term;
+                    p521_schnorr_challenge(&ctx->hash_ctx, &e_i, r_enc + i * 66U, pk_enc + i * 66U, msgs[i], msglens[i]);
+                    if (i == 0) {
+                        p521_scalar_set_int(&a_i, 1);
+                        s_acc = msm_scs[0];
+                        ae_sc[0] = e_i;
+                    } else {
+                        p521_schnorrsig_batch_randomizer(&a_i, &d, i);
+                        p521_scalar_mul(&term, &a_i, &msm_scs[i]);
+                        p521_scalar_add(&s_acc, &s_acc, &term);
+                        p521_scalar_mul(&ae_sc[i], &a_i, &e_i);
+                    }
+                    p521_ge_neg(&msm_pts[i], &msm_pts[i]);
+                    msm_scs[i] = a_i;
+                }
+
+                /* Deduplicate identical pubkeys by summing their a_i * e_i scalars. */
+                secp256k1_hsort(pk_order, n_sigs, sizeof(size_t), p521_schnorr_pk_idx_cmp, pk_enc);
+                i = 0;
+                while (i < n_sigs) {
+                    size_t first = pk_order[i];
+                    p521_scalar sum_ae = ae_sc[first];
+                    i++;
+                    while (i < n_sigs && memcmp(pk_enc + first * 66U, pk_enc + pk_order[i] * 66U, 66U) == 0) {
+                        p521_scalar_add(&sum_ae, &sum_ae, &ae_sc[pk_order[i]]);
+                        i++;
+                    }
+                    if (!p521_scalar_is_zero(&sum_ae)) {
+                        p521_ge_neg(&msm_pts[m], &P_ge[first]);
+                        msm_scs[m] = sum_ae;
+                        m++;
+                    }
+                }
+
+                ok_msm = p521_ecmult_batch_comb(&ctx->error_callback, scratch, &acc, &s_acc, msm_pts, msm_scs, m);
+                if (!ok_msm) {
+                    p521_schnorr_arr_cb_data arr_cb;
+                    arr_cb.pts = msm_pts;
+                    arr_cb.scs = msm_scs;
+                    ok_msm = p521_ecmult_multi_strauss_var(&ctx->error_callback, scratch, &acc, &s_acc,
+                                                           p521_schnorr_arr_cb, &arr_cb, m);
+                }
+                secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+                return ok_msm ? p521_gej_is_infinity(&acc) : 0;
+            }
+            secp256k1_scratch_apply_checkpoint(&ctx->error_callback, scratch, cp);
+        }
+    }
+#endif
 
     /* Pass 1: SHA-256 transcript seed over pk_i || sig_i || be64(len(m_i)) || m_i. */
     secp256k1_sha256_initialize(&sha);
@@ -603,8 +751,8 @@ int secp521r1_schnorrsig_verify_batch(
     d.has_blk = 0;
 
     /* Pass 3: s_acc * G - sum a_i * R_i - sum (a_i * e_i) * P_i == O. */
-    if (!p521_ecmult_multi_var(&ctx->error_callback, scratch, &acc, &s_acc,
-                               p521_schnorrsig_batch_cb, &d, 2 * n_sigs)) {
+    if (!p521_ecmult_multi_strauss_var(&ctx->error_callback, scratch, &acc, &s_acc,
+                                       p521_schnorrsig_batch_cb, &d, 2 * n_sigs)) {
         return 0;
     }
     return p521_gej_is_infinity(&acc);

@@ -93,9 +93,13 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify(
 
 /* Batch-verify n_sigs 131-byte Schnorr signatures per the bip-schnorr-secp521r1
  * BatchVerify construction (SHA-256 transcript seed + RFC 8439 ChaCha20
- * 128-bit randomizers in 0..2^128-1, split-G Strauss multi-scalar
- * multiplication with short scalars +a_i and +(a_i * e_i) on negated points
- * -R_i and -P_i).
+ * 128-bit randomizers in 0..2^128-1, negated points -R_i and -P_i with short
+ * scalars +a_i and +(a_i * e_i)).
+ *
+ * When n_sigs >= 8 and scratch provides enough space (~170 KB for n_sigs = 64
+ * on 64-bit targets; 512 KB enables full multi-group table batching), uses single-pass prep, pubkey deduplication, and the
+ * batched-affine shared-tooth comb MSM; otherwise falls back cleanly to Co-Z
+ * Strauss (or individual verification when scratch is NULL or too small).
  *
  * Security note: Batch acceptance is probabilistic — an invalid batch is
  * accepted with probability at most 2^-128 (including the 2^-128 case a_i == 0,
@@ -106,8 +110,7 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify(
  * Arrays sigs131/msgs/msglens/pubkeys may be NULL only when n_sigs == 0;
  * msgs[i] may be NULL only when msglens[i] == 0.
  *
- * Returns: 1 if verification succeeds (n_sigs == 0 returns 1), 0 otherwise.
- * If scratch is NULL or too small, falls back cleanly to individual verification. */
+ * Returns: 1 if verification succeeds (n_sigs == 0 returns 1), 0 otherwise. */
 SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify_batch(
     const secp521r1_context *ctx,
     secp521r1_scratch_space *scratch,
