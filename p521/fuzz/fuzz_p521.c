@@ -96,13 +96,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
              * plus direct ECDSA verify & ECDH on attacker-controlled inputs. */
             secp521r1_ecdsa_signature sig, sig2;
             if (secp521r1_ecdsa_signature_parse_der(fuzz_ctx, &sig, buf, len)) {
+                static const unsigned char zero66[66] = { 0 };
                 unsigned char der[140], compact[132];
                 size_t derlen = sizeof(der);
+                int has_zero;
                 FUZZ_CHECK(secp521r1_ecdsa_signature_serialize_der(fuzz_ctx, der, &derlen, &sig) == 1);
-                FUZZ_CHECK(derlen == len && memcmp(der, buf, len) == 0);
                 FUZZ_CHECK(secp521r1_ecdsa_signature_serialize_compact(fuzz_ctx, compact, &sig) == 1);
                 FUZZ_CHECK(secp521r1_ecdsa_signature_parse_compact(fuzz_ctx, &sig2, compact) == 1);
                 FUZZ_CHECK(memcmp(&sig, &sig2, sizeof(sig)) == 0);
+                FUZZ_CHECK(secp521r1_ecdsa_signature_parse_der(fuzz_ctx, &sig2, der, derlen) == 1);
+                FUZZ_CHECK(memcmp(&sig, &sig2, sizeof(sig)) == 0);
+                /* Strict DER integers of <=66 bytes with value >= n map to scalar 0,
+                 * shortening re-serialized DER by >=65 bytes per overflowing component. */
+                has_zero = (memcmp(compact, zero66, 66) == 0) || (memcmp(compact + 66, zero66, 66) == 0);
+                if (!has_zero || derlen == len) {
+                    FUZZ_CHECK(derlen == len && memcmp(der, buf, len) == 0);
+                } else {
+                    FUZZ_CHECK(len >= derlen + 65);
+                }
             }
             if (len >= 66 + 132 + 64) {
                 secp521r1_pubkey pk;
@@ -346,9 +357,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 #if defined(FUZZ_STANDALONE)
 /* Standalone deterministic runner (used when libFuzzer is not linked). */
 int main(void) {
+    /* Strict DER regression inputs with r = n and r = 2^521 (mapped to 0 on parse). */
+    static const uint8_t der_r_eq_n[74] = {
+        0x01, 0x30, 0x47, 0x02, 0x42,
+        0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xfa, 0x51, 0x86, 0x87, 0x83, 0xbf, 0x2f, 0x96, 0x6b, 0x7f, 0xcc,
+        0x01, 0x48, 0xf7, 0x09, 0xa5, 0xd0, 0x3b, 0xb5, 0xc9, 0xb8, 0x89,
+        0x9c, 0x47, 0xae, 0xbb, 0x6f, 0xb7, 0x1e, 0x91, 0x38, 0x64, 0x09,
+        0x02, 0x01, 0x01
+    };
+    uint8_t der_r_ge_n[74];
     uint8_t buf[512];
     uint64_t s = 0x9e3779b97f4a7c15ULL;
     int iter, i;
+
+    memset(der_r_ge_n, 0, sizeof(der_r_ge_n));
+    der_r_ge_n[0] = 0x01;
+    der_r_ge_n[1] = 0x30; der_r_ge_n[2] = 0x47;
+    der_r_ge_n[3] = 0x02; der_r_ge_n[4] = 0x42;
+    der_r_ge_n[5] = 0x02; /* r = 2^521 */
+    der_r_ge_n[71] = 0x02; der_r_ge_n[72] = 0x01; der_r_ge_n[73] = 0x01;
+    LLVMFuzzerTestOneInput(der_r_eq_n, sizeof(der_r_eq_n));
+    LLVMFuzzerTestOneInput(der_r_ge_n, sizeof(der_r_ge_n));
 
     for (iter = 0; iter < 4000; iter++) {
         size_t n;
