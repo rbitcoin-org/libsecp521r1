@@ -72,6 +72,41 @@ static int p521_xsha256_66(const secp256k1_hash_ctx *hash_ctx, unsigned char *ou
     return 1;
 }
 
+static int p521_nonce_function_schnorr_xsha256_ctx(
+    const secp256k1_hash_ctx *hash_ctx,
+    unsigned char *nonce66,
+    const unsigned char *msg,
+    size_t msglen,
+    const unsigned char *key66,
+    const unsigned char *pk66,
+    const unsigned char *algo,
+    size_t algolen,
+    void *data
+) {
+    const unsigned char *aux = (data != NULL) ? (const unsigned char *)data : p521_schnorr_zero32;
+    unsigned char mask[66], t[66];
+    int i, ok;
+
+    (void)algo;
+    (void)algolen;
+
+    ok = p521_xsha256_66(hash_ctx, mask, p521_schnorr_midstate_aux, aux, 32, pk66, 66, NULL, 0);
+    if (ok) {
+        for (i = 0; i < 66; i++) {
+            t[i] = (unsigned char)(key66[i] ^ mask[i]);
+        }
+        ok = p521_xsha256_66(hash_ctx, nonce66, p521_schnorr_midstate_nonce, t, 66, pk66, 66, msg, msglen);
+    }
+    if (ok) {
+        nonce66[0] &= 0x01U; /* mod 2^521 (no mod n reduction) */
+    } else {
+        memset(nonce66, 0, 66);
+    }
+    secp256k1_memclear_explicit(mask, sizeof(mask));
+    secp256k1_memclear_explicit(t, sizeof(t));
+    return ok;
+}
+
 static int p521_nonce_function_schnorr_xsha256_impl(
     unsigned char *nonce66,
     const unsigned char *msg,
@@ -82,30 +117,9 @@ static int p521_nonce_function_schnorr_xsha256_impl(
     size_t algolen,
     void *data
 ) {
-    secp256k1_hash_ctx hctx;
-    const unsigned char *aux = (data != NULL) ? (const unsigned char *)data : p521_schnorr_zero32;
-    unsigned char mask[66], t[66];
-    int i, ok;
-
-    (void)algo;
-    (void)algolen;
-    secp256k1_hash_ctx_init(&hctx);
-
-    ok = p521_xsha256_66(&hctx, mask, p521_schnorr_midstate_aux, aux, 32, pk66, 66, NULL, 0);
-    if (ok) {
-        for (i = 0; i < 66; i++) {
-            t[i] = (unsigned char)(key66[i] ^ mask[i]);
-        }
-        ok = p521_xsha256_66(&hctx, nonce66, p521_schnorr_midstate_nonce, t, 66, pk66, 66, msg, msglen);
-    }
-    if (ok) {
-        nonce66[0] &= 0x01U; /* mod 2^521 (no mod n reduction) */
-    } else {
-        memset(nonce66, 0, 66);
-    }
-    secp256k1_memclear_explicit(mask, sizeof(mask));
-    secp256k1_memclear_explicit(t, sizeof(t));
-    return ok;
+    return p521_nonce_function_schnorr_xsha256_ctx(
+        &secp521r1_context_static->hash_ctx,
+        nonce66, msg, msglen, key66, pk66, algo, algolen, data);
 }
 
 static int p521_nonce_function_schnorr_cshake128_impl(
@@ -265,9 +279,6 @@ static int p521_schnorrsig_sign_internal(
     ARG_CHECK(msg != NULL || msglen == 0);
     ARG_CHECK(keypair != NULL);
 
-    if (noncefp == NULL) {
-        noncefp = secp521r1_nonce_function_schnorr_xsha256;
-    }
     if (!secp521r1_keypair_load(ctx, &sk, &pk, keypair)) {
         memset(sig131, 0, 131);
         return 0;
@@ -276,7 +287,11 @@ static int p521_schnorrsig_sign_internal(
     p521_scalar_get_b66(sk_raw, &sk);
     p521_eckey_pubkey_serialize_packed(&pk, pk_enc);
 
-    ret = noncefp(nonce_buf, msg, msglen, sk_raw, pk_enc, algo_tag, sizeof(algo_tag) - 1, ndata);
+    if (noncefp == NULL || noncefp == secp521r1_nonce_function_schnorr_xsha256) {
+        ret = p521_nonce_function_schnorr_xsha256_ctx(&ctx->hash_ctx, nonce_buf, msg, msglen, sk_raw, pk_enc, algo_tag, sizeof(algo_tag) - 1, ndata);
+    } else {
+        ret = !!noncefp(nonce_buf, msg, msglen, sk_raw, pk_enc, algo_tag, sizeof(algo_tag) - 1, ndata);
+    }
     secp521r1_declassify(ctx, &ret, sizeof(ret));
     if (ret) {
         ret = p521_scalar_set_b66_seckey(&k, nonce_buf);
