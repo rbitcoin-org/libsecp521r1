@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* bip-schnorr-secp521r1 MuSig2 (full (x, y) points in 0x08..0x0B packed66 format,
- * zero x-only parity negation, 131-byte 131-byte Schnorr output signatures, SHAKE256
+ * zero x-only parity negation, 131-byte Schnorr output signatures, SHAKE256
  * framed session separation, tagged SHA-256 256-bit challenge). Supports
  * bound / preprocessed / early-reserved nonces, additive key tweaks, and
  * optional adaptor point.
