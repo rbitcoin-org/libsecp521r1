@@ -601,6 +601,147 @@ int main(void) {
 
     test_ecmult_multi_scratch(ctx);
 
+    /* Direct tests of p521_ecmult_batch_comb asserting return == 1 and exact
+     * match against gej_mul_simple_ex across all 3 tiers (0, 1, 2, 2^128-1,
+     * 2^128, 2^384-1, 2^384, n-2, n-1), infinity points, group sizes 1..9,
+     * and forced x-collisions asserting return == 0 + restored scratch. */
+    {
+        secp521r1_scratch_space *sc_comb = secp521r1_scratch_space_create(ctx, 256U * 1024U);
+        p521_ge pts[11], neg_p0;
+        p521_scalar scs[11], g_sc;
+        p521_gej got, ref, term;
+        size_t i, n, max_before;
+        static const unsigned char sc_b66[9][66] = {
+            { 0 }, /* 0 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 }, /* 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2 }, /* 2 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff }, /* 2^128 - 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 }, /* 2^128 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff }, /* 2^384 - 1 */
+            { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 }, /* 2^384 */
+            { 0x01,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xfa,0x51,0x86,0x87,0x83,0xbf,0x2f,0x96,0x6b,0x7f,0xcc,0x01,0x48,0xf7,0x09,
+              0xa5,0xd0,0x3b,0xb5,0xc9,0xb8,0x89,0x9c,0x47,0xae,0xbb,0x6f,0xb7,0x1e,0x91,0x38,0x64,0x07 }, /* n - 2 */
+            { 0x01,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+              0xff,0xfa,0x51,0x86,0x87,0x83,0xbf,0x2f,0x96,0x6b,0x7f,0xcc,0x01,0x48,0xf7,0x09,
+              0xa5,0xd0,0x3b,0xb5,0xc9,0xb8,0x89,0x9c,0x47,0xae,0xbb,0x6f,0xb7,0x1e,0x91,0x38,0x64,0x08 } /* n - 1 */
+        };
+        CHECK(sc_comb != NULL);
+        {
+            unsigned char pseed[16] = { 0x42, 0x52, 0x10, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                                        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+            p521_testrand_seed(pseed);
+        }
+        for (i = 0; i < 11; i++) {
+            unsigned char kb[66];
+            p521_scalar k;
+            p521_gej pj;
+            int ov = 0;
+            p521_testrand_b66_test(kb);
+            kb[0] &= 0x01;
+            p521_scalar_set_b66(&k, kb, &ov);
+            if (ov || p521_scalar_is_zero(&k)) {
+                p521_scalar_set_int(&k, (unsigned int)(101 + i * i * 17));
+            }
+            p521_ecmult_gen(&ctx->ecmult_gen_ctx, &pj, &k);
+            p521_ge_set_gej_var(&pts[i], &pj);
+        }
+        for (i = 0; i < 9; i++) {
+            int ov = 0;
+            p521_scalar_set_b66(&scs[i], sc_b66[i], &ov);
+            CHECK(!ov);
+        }
+        p521_scalar_set_int(&scs[9], 0x12345U);
+        p521_scalar_set_int(&scs[10], 0);
+        p521_ge_set_infinity(&pts[10]);
+        p521_scalar_set_int(&g_sc, 987654321U);
+
+        /* Boundary-scalar & group-size sweep (n = 1..11, both with and without g_sc). */
+        for (n = 1; n <= 11; n++) {
+            int wg;
+            for (wg = 0; wg <= 1; wg++) {
+                const p521_scalar *gp = wg ? &g_sc : NULL;
+                p521_gej_set_infinity(&ref);
+                if (gp != NULL) {
+                    gej_mul_simple_ex(&ref, &p521_ge_const_g, gp);
+                }
+                for (i = 0; i < n; i++) {
+                    if (!p521_scalar_is_zero(&scs[i]) && !pts[i].infinity) {
+                        gej_mul_simple_ex(&term, &pts[i], &scs[i]);
+                        p521_gej_add_var(&ref, &ref, &term, NULL);
+                    }
+                }
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, gp, pts, scs, n) == 1);
+                CHECK(p521_gej_eq_var(&got, &ref));
+            }
+        }
+
+        /* Single-tier group sizes 1..9 in the 384-bit and 521-bit tiers. */
+        {
+            p521_scalar sc_med[9], sc_full[9];
+            for (i = 0; i < 9; i++) {
+                int ov = 0;
+                p521_scalar_set_b66(&sc_med[i], sc_b66[5], &ov); /* 2^384 - 1 */
+                CHECK(!ov);
+                p521_scalar_set_b66(&sc_full[i], sc_b66[6], &ov); /* 2^384 */
+                CHECK(!ov);
+                if (i == 3) {
+                    p521_scalar_set_b66(&sc_full[i], sc_b66[7], &ov); /* n - 2 */
+                    CHECK(!ov);
+                }
+            }
+            for (n = 1; n <= 9; n++) {
+                p521_gej_set_infinity(&ref);
+                for (i = 0; i < n; i++) {
+                    gej_mul_simple_ex(&term, &pts[i], &sc_med[i]);
+                    p521_gej_add_var(&ref, &ref, &term, NULL);
+                }
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, pts, sc_med, n) == 1);
+                CHECK(p521_gej_eq_var(&got, &ref));
+
+                p521_gej_set_infinity(&ref);
+                for (i = 0; i < n; i++) {
+                    gej_mul_simple_ex(&term, &pts[i], &sc_full[i]);
+                    p521_gej_add_var(&ref, &ref, &term, NULL);
+                }
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, pts, sc_full, n) == 1);
+                CHECK(p521_gej_eq_var(&got, &ref));
+            }
+        }
+
+        /* Forced collisions (P_i == P_j and P_i == -P_j) must return 0 and restore scratch. */
+        max_before = secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0);
+        {
+            p521_ge col_pts[2];
+            p521_scalar col_scs[2];
+            col_pts[0] = pts[0];
+            col_pts[1] = pts[0];
+            p521_scalar_set_int(&col_scs[0], 3);
+            p521_scalar_set_int(&col_scs[1], 5);
+            CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, col_pts, col_scs, 2) == 0);
+            CHECK(secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0) == max_before);
+
+            p521_ge_neg(&neg_p0, &pts[0]);
+            col_pts[1] = neg_p0;
+            CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_comb, &got, NULL, col_pts, col_scs, 2) == 0);
+            CHECK(secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0) == max_before);
+        }
+        secp521r1_scratch_space_destroy(ctx, sc_comb);
+    }
+
     secp521r1_context_destroy(ctx);
     printf("FULL-ORDER EXHAUSTIVE TESTS PASSED.\n");
     return 0;
