@@ -72,6 +72,7 @@ static int p521_gej_is_infinity(const p521_gej *a);
 static void p521_gej_double(p521_gej *r, const p521_gej *a);
 static void p521_gej_double_var(p521_gej *r, const p521_gej *a, p521_fe *rzr);
 static void p521_gej_tangent_double_n(p521_gej *r, int count);
+static void p521_gej_tangent_double_n_var(p521_gej *r, int count, const p521_fe *z_sq);
 static void p521_gej_add_ct(p521_gej *r, const p521_gej *a, const p521_gej *b);
 static void p521_gej_add_var(p521_gej *r, const p521_gej *a, const p521_gej *b, p521_fe *rzr);
 static void p521_gej_add_ge(p521_gej *r, const p521_gej *a, const p521_ge *b);

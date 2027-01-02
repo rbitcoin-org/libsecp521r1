@@ -510,6 +510,93 @@ int main(void) {
         CHECK(!ov);
         p521_ecmult_short_a(&got_j, &neg_g, &na, &na);
         CHECK(p521_gej_is_infinity(&got_j));
+
+        /* Commit 2 helpers: non-affine a->z != 1 in p521_ecmult, tangent_double_n_var
+         * (infinity, count=0..6, z_sq != NULL), coz_odd_multiples_globalz (n=1,2,8),
+         * and E'(z) doubling/cancellation branches in add_ge_z_var / add_zinv_z_var. */
+        {
+            p521_fe z_sc, z_sq;
+            p521_ge pre[8], ref_pt, neg_pt, got_pt;
+            p521_fe hc[8];
+            p521_gej inf_j, scaled_j, t_got, t_ref;
+            int cnt, sz;
+            p521_fe_set_int(&z_sc, 13);
+            p521_fe_sqr(&z_sq, &z_sc);
+
+            /* Non-affine input a->z != 1 in p521_ecmult. */
+            p521_gej_set_ge(&scaled_j, &g);
+            p521_gej_rescale(&scaled_j, &z_sc);
+            p521_scalar_set_int(&na, 7);
+            p521_scalar_set_int(&ng, 19);
+            p521_ecmult(&got_j, &scaled_j, &na, &ng);
+            p521_scalar_set_int(&ng, 26);
+            p521_ecmult(&ref_j, NULL, NULL, &ng);
+            CHECK(p521_gej_eq_var(&got_j, &ref_j));
+
+            /* tangent_double_n_var on infinity and count=0..6 (z_sq NULL and non-NULL). */
+            p521_gej_set_infinity(&inf_j);
+            p521_gej_tangent_double_n_var(&inf_j, 5, NULL);
+            CHECK(p521_gej_is_infinity(&inf_j));
+            p521_gej_tangent_double_n_var(&inf_j, 5, &z_sq);
+            CHECK(p521_gej_is_infinity(&inf_j));
+
+            for (cnt = 0; cnt <= 6; cnt++) {
+                p521_gej_set_ge(&t_ref, &g);
+                t_got = t_ref;
+                p521_gej_tangent_double_n_var(&t_got, cnt, NULL);
+                {
+                    int step;
+                    for (step = 0; step < cnt; step++) {
+                        p521_gej_double_var(&t_ref, &t_ref, NULL);
+                    }
+                }
+                CHECK(p521_gej_eq_var(&t_got, &t_ref));
+
+                /* Isomorphic curve E'(z_sc): start at (gx*z^2, gy*z^3, 1). */
+                p521_ge_set_ge_zinv(&ref_pt, &g, &z_sc);
+                p521_gej_set_ge(&t_got, &ref_pt);
+                p521_gej_tangent_double_n_var(&t_got, cnt, &z_sq);
+                p521_fe_mul(&t_got.z, &t_got.z, &z_sc);
+                CHECK(p521_gej_eq_var(&t_got, &t_ref));
+            }
+
+            /* E'(z_sc) add_ge_z_var & add_zinv_z_var doubling + cancellation branches. */
+            p521_ge_set_ge_zinv(&ref_pt, &g, &z_sc);
+            p521_ge_neg(&neg_pt, &ref_pt);
+            p521_gej_set_ge(&t_got, &ref_pt);
+            p521_gej_add_ge_z_var(&t_got, &t_got, &ref_pt, &z_sq);
+            p521_fe_mul(&t_got.z, &t_got.z, &z_sc);
+            p521_gej_set_ge(&t_ref, &g);
+            p521_gej_double_var(&t_ref, &t_ref, NULL);
+            CHECK(p521_gej_eq_var(&t_got, &t_ref));
+            p521_gej_set_ge(&t_got, &ref_pt);
+            p521_gej_add_ge_z_var(&t_got, &t_got, &neg_pt, &z_sq);
+            CHECK(p521_gej_is_infinity(&t_got));
+
+            p521_gej_set_ge(&t_got, &ref_pt);
+            p521_gej_add_zinv_z_var(&t_got, &t_got, &g, &z_sc, &z_sq);
+            p521_fe_mul(&t_got.z, &t_got.z, &z_sc);
+            CHECK(p521_gej_eq_var(&t_got, &t_ref));
+            p521_gej_set_ge(&t_got, &ref_pt);
+            p521_gej_add_zinv_z_var(&t_got, &t_got, &neg_g, &z_sc, &z_sq);
+            CHECK(p521_gej_is_infinity(&t_got));
+
+            /* coz_odd_multiples_globalz for n=1, 2, 8. */
+            for (sz = 1; sz <= 8; sz = (sz == 1 ? 2 : (sz == 2 ? 8 : 9))) {
+                p521_fe gz, gz_inv;
+                int j;
+                CHECK(p521_coz_odd_multiples_globalz(sz, pre, hc, &gz, &g) == 1);
+                p521_fe_inv_var(&gz_inv, &gz);
+                for (j = 0; j < sz; j++) {
+                    p521_scalar kj;
+                    p521_ge_set_ge_zinv(&got_pt, &pre[j], &gz_inv);
+                    p521_scalar_set_int(&kj, (unsigned int)(2 * j + 1));
+                    p521_ecmult(&t_ref, NULL, NULL, &kj);
+                    p521_ge_set_gej_var(&ref_pt, &t_ref);
+                    CHECK(p521_ge_eq_var(&got_pt, &ref_pt));
+                }
+            }
+        }
     }
 
     test_ecmult_multi_scratch(ctx);

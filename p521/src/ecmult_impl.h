@@ -175,6 +175,8 @@ P521_DEFINE_ECMULT_WNAF(p521_ecmult_wnaf_g, p521_wnaf_g_t, P521_WNAF_G_MAX_W)
 
 static int p521_coz_odd_multiples_build(int n, p521_ge *xy_out, p521_fe *h_chain,
                                         p521_fe *z_final, const p521_ge *p);
+static int p521_coz_odd_multiples_globalz(int n, p521_ge *pre_a, p521_fe *h_chain,
+                                          p521_fe *z_final, const p521_ge *p);
 static void p521_coz_odd_multiples_finish(int n, p521_ge *aff_out, const p521_ge *coz_xy,
                                           const p521_fe *h_chain, const p521_fe *z_inv_final,
                                           const p521_ge *orig_p);
@@ -192,7 +194,9 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
     int bits = 0, i;
     p521_ge pre_a[ECMULT_TABLE_SIZE_A];
     p521_fe zr[ECMULT_TABLE_SIZE_A];
-    p521_fe globalz, zinv;
+    int use_globalz = 0;
+    p521_fe globalz, globalz_sq;
+    const p521_fe *z_sq_ptr = NULL;
     p521_ge tmpa;
     int wg = WINDOW_G;
 
@@ -214,22 +218,20 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
         int coz_ok = 0;
         bits_na = p521_ecmult_wnaf_i8(wnaf_na, P521_WNAF_LEN, na, WINDOW_A);
         if (bits_na > bits) bits = bits_na;
-        /* Fast in-place Co-Z table build (4M+2S/entry) when input point is affine (Z == 1). */
+        /* Fast in-place Co-Z table build (4M+2S/entry) with zero field inversion
+         * when input point is affine (Z == 1). */
         if (p521_fe_equal(&a->z, &p521_fe_one)) {
             p521_ge age;
             p521_ge_set_xy(&age, &a->x, &a->y);
-            if (p521_coz_odd_multiples_build(ECMULT_TABLE_SIZE_A, pre_a, zr, &globalz, &age)) {
-                p521_fe_inv_var(&zinv, &globalz);
-                p521_coz_odd_multiples_finish(ECMULT_TABLE_SIZE_A, pre_a, pre_a, zr, &zinv, &age);
-                coz_ok = 1;
-            }
+            coz_ok = p521_coz_odd_multiples_globalz(ECMULT_TABLE_SIZE_A, pre_a, zr, &globalz, &age);
         }
         if (!coz_ok) {
             p521_ecmult_odd_multiples_table(ECMULT_TABLE_SIZE_A, pre_a, zr, &globalz, a);
             p521_ge_table_set_globalz(ECMULT_TABLE_SIZE_A, pre_a, zr);
-            p521_fe_inv_var(&zinv, &globalz);
-            p521_ecmult_table_apply_zinv(ECMULT_TABLE_SIZE_A, pre_a, &zinv);
         }
+        p521_fe_sqr(&globalz_sq, &globalz);
+        z_sq_ptr = &globalz_sq;
+        use_globalz = 1;
     }
 
     if (ng != NULL && !p521_scalar_is_zero(ng)) {
@@ -263,10 +265,10 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
             if (n_a || n_g0 || n_g1 || n_g) {
                 if (!r->infinity) {
                     if (pending_dbl >= 3) {
-                        p521_gej_tangent_double_n(r, pending_dbl);
+                        p521_gej_tangent_double_n_var(r, pending_dbl, z_sq_ptr);
                     } else {
                         while (pending_dbl > 0) {
-                            p521_gej_double_var(r, r, NULL);
+                            p521_gej_double_z_var(r, r, z_sq_ptr);
                             pending_dbl--;
                         }
                     }
@@ -274,31 +276,46 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
                 pending_dbl = 0;
                 if (n_a) {
                     p521_ecmult_table_get_ge(&tmpa, pre_a, n_a, WINDOW_A);
-                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    p521_gej_add_ge_z_var(r, r, &tmpa, z_sq_ptr);
                 }
                 if (n_g0) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g0, wg);
-                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    if (use_globalz) {
+                        p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
+                    } else {
+                        p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    }
                 }
                 if (n_g1) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n_g1, wg);
-                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    if (use_globalz) {
+                        p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
+                    } else {
+                        p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    }
                 }
                 if (n_g) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g, wg);
-                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    if (use_globalz) {
+                        p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
+                    } else {
+                        p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                    }
                 }
             }
         }
         if (!r->infinity && pending_dbl > 0) {
             if (pending_dbl >= 3) {
-                p521_gej_tangent_double_n(r, pending_dbl);
+                p521_gej_tangent_double_n_var(r, pending_dbl, z_sq_ptr);
             } else {
                 while (pending_dbl > 0) {
-                    p521_gej_double_var(r, r, NULL);
+                    p521_gej_double_z_var(r, r, z_sq_ptr);
                     pending_dbl--;
                 }
             }
+        }
+        if (use_globalz && !r->infinity) {
+            p521_fe_mul(&r->z, &r->z, &globalz);
         }
     }
 }
@@ -401,6 +418,42 @@ static int p521_coz_odd_multiples_build(int n, p521_ge *xy_out, p521_fe *h_chain
     return 1;
 }
 
+/* Build odd multiples [1*P, 3*P, ..., (2*n - 1)*P] in common-Z form with zero
+ * field inversions: 3M+3S initial DBLU + (n-1)*(4M+2S) ZADDU + backward rescale
+ * to common Z = z_final. Every entry satisfies (x/z_final^2, y/z_final^3) = (2j+1)*P.
+ * Returns 1 on success, 0 on degenerate collision (tiny exhaustive curves). */
+static int p521_coz_odd_multiples_globalz(int n, p521_ge *pre_a, p521_fe *h_chain,
+                                          p521_fe *z_final, const p521_ge *p) {
+    p521_ge d_xy;
+    p521_fe z0, zs;
+    int j;
+
+    VERIFY_CHECK(!p->infinity && n >= 1);
+    p521_coz_dblu_ge(&d_xy, &pre_a[0], &z0, p);
+    if (EXPECT(p521_fe_normalizes_to_zero_var(&z0), 0)) {
+        return 0;
+    }
+    for (j = 1; j < n; j++) {
+        if (!p521_coz_zaddu(&pre_a[j], &d_xy, &h_chain[j], &d_xy, &pre_a[j - 1])) {
+            return 0;
+        }
+    }
+    p521_fe_normalize_weak(&pre_a[n - 1].y);
+    if (n == 1) {
+        *z_final = z0;
+        return 1;
+    }
+    zs = h_chain[n - 1];
+    for (j = n - 2; j >= 0; j--) {
+        if (j != n - 2) {
+            p521_fe_mul(&zs, &zs, &h_chain[j + 1]);
+        }
+        p521_ge_set_ge_zinv(&pre_a[j], &pre_a[j], &zs);
+    }
+    p521_fe_mul(z_final, &z0, &zs);
+    return 1;
+}
+
 /* Unwind z_final_inv through h_chain to convert all Co-Z entries to true affine
  * coordinates (Z = 1). Entry 0 copies orig_p directly (saving 3M+1S). */
 static void p521_coz_odd_multiples_finish(int n, p521_ge *aff_out, const p521_ge *xy_in,
@@ -424,11 +477,18 @@ static void p521_coz_odd_multiples_finish(int n, p521_ge *aff_out, const p521_ge
     p521_fe_normalize_weak(&aff_out[0].y);
 }
 
+#if WINDOW_A < 5
+#  define SHORT_WINDOW_A WINDOW_A
+#else
+#  define SHORT_WINDOW_A 5
+#endif
+#define SHORT_TABLE_SIZE_A ECMULT_TABLE_SIZE(SHORT_WINDOW_A)
+
 /* Fast single-table double multiply for 256-bit scalar na (variable time):
  * Computes r = na * a + ng * G in <= 261 doublings using precomputed
  * (p521_pre_g, p521_pre_g_261) and a single dynamic Co-Z table for affine a
- * (zero Antipa Half-GCD, zero R table). Precondition: na < 2^261 (e.g. 256-bit
- * bip-schnorr-secp521r1 Schnorr challenge e). */
+ * kept at common Z = globalz (zero field inversions, zero Half-GCD, zero R table).
+ * Precondition: na < 2^261 (e.g. 256-bit bip-schnorr-secp521r1 Schnorr challenge e). */
 static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar *na, const p521_scalar *ng) {
 #ifdef EXHAUSTIVE_TEST_ORDER
     p521_gej aj;
@@ -439,10 +499,12 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
     p521_wnaf_g_t wnaf_ng0[P521_WNAF_HALF_LEN];
     p521_wnaf_g_t wnaf_ng1[P521_WNAF_HALF_LEN];
     int bits_na = 0, bits_ng0 = 0, bits_ng1 = 0, bits = 0, i, pending_dbl = 0;
-    p521_ge pre_a[ECMULT_TABLE_SIZE_A];
-    p521_fe zr[ECMULT_TABLE_SIZE_A];
-    p521_fe globalz, zinv;
+    p521_ge pre_a[SHORT_TABLE_SIZE_A];
+    p521_fe zr[SHORT_TABLE_SIZE_A];
+    p521_fe globalz, globalz_sq;
+    const p521_fe *z_sq_ptr = NULL;
     p521_ge tmpa;
+    int use_globalz = 0;
 
     if (na != NULL && !p521_scalar_is_zero(na) && a != NULL && !a->infinity) {
         int coz_ok = 0;
@@ -457,21 +519,20 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
             VERIFY_CHECK((nabuf[33] & 0xe0U) == 0);
         }
 #endif
-        bits_na = p521_ecmult_wnaf_i8(wnaf_na, P521_WNAF_HALF_LEN, na, WINDOW_A);
+        bits_na = p521_ecmult_wnaf_i8(wnaf_na, P521_WNAF_HALF_LEN, na, SHORT_WINDOW_A);
         if (bits_na > bits) bits = bits_na;
-        if (p521_coz_odd_multiples_build(ECMULT_TABLE_SIZE_A, pre_a, zr, &globalz, a)) {
-            p521_fe_inv_var(&zinv, &globalz);
-            p521_coz_odd_multiples_finish(ECMULT_TABLE_SIZE_A, pre_a, pre_a, zr, &zinv, a);
+        if (p521_coz_odd_multiples_globalz(SHORT_TABLE_SIZE_A, pre_a, zr, &globalz, a)) {
             coz_ok = 1;
         }
         if (!coz_ok) {
             p521_gej aj;
             p521_gej_set_ge(&aj, a);
-            p521_ecmult_odd_multiples_table(ECMULT_TABLE_SIZE_A, pre_a, zr, &globalz, &aj);
-            p521_ge_table_set_globalz(ECMULT_TABLE_SIZE_A, pre_a, zr);
-            p521_fe_inv_var(&zinv, &globalz);
-            p521_ecmult_table_apply_zinv(ECMULT_TABLE_SIZE_A, pre_a, &zinv);
+            p521_ecmult_odd_multiples_table(SHORT_TABLE_SIZE_A, pre_a, zr, &globalz, &aj);
+            p521_ge_table_set_globalz(SHORT_TABLE_SIZE_A, pre_a, zr);
         }
+        p521_fe_sqr(&globalz_sq, &globalz);
+        z_sq_ptr = &globalz_sq;
+        use_globalz = 1;
     }
 
     if (ng != NULL && !p521_scalar_is_zero(ng)) {
@@ -492,38 +553,49 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
         if (n_a || n_g0 || n_g1) {
             if (!r->infinity) {
                 if (pending_dbl >= 3) {
-                    p521_gej_tangent_double_n(r, pending_dbl);
+                    p521_gej_tangent_double_n_var(r, pending_dbl, z_sq_ptr);
                 } else {
                     while (pending_dbl > 0) {
-                        p521_gej_double_var(r, r, NULL);
+                        p521_gej_double_z_var(r, r, z_sq_ptr);
                         pending_dbl--;
                     }
                 }
             }
             pending_dbl = 0;
             if (n_a) {
-                p521_ecmult_table_get_ge(&tmpa, pre_a, n_a, WINDOW_A);
-                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                p521_ecmult_table_get_ge(&tmpa, pre_a, n_a, SHORT_WINDOW_A);
+                p521_gej_add_ge_z_var(r, r, &tmpa, z_sq_ptr);
             }
             if (n_g0) {
                 p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g0, WINDOW_G);
-                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                if (use_globalz) {
+                    p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
+                } else {
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
             }
             if (n_g1) {
                 p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n_g1, WINDOW_G);
-                p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                if (use_globalz) {
+                    p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
+                } else {
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
+                }
             }
         }
     }
     if (!r->infinity && pending_dbl > 0) {
         if (pending_dbl >= 3) {
-            p521_gej_tangent_double_n(r, pending_dbl);
+            p521_gej_tangent_double_n_var(r, pending_dbl, z_sq_ptr);
         } else {
             while (pending_dbl > 0) {
-                p521_gej_double_var(r, r, NULL);
+                p521_gej_double_z_var(r, r, z_sq_ptr);
                 pending_dbl--;
             }
         }
+    }
+    if (use_globalz && !r->infinity) {
+        p521_fe_mul(&r->z, &r->z, &globalz);
     }
 #endif
 }
@@ -704,7 +776,7 @@ static size_t p521_strauss_max_points(const secp256k1_callback *error_callback, 
 
 SECP256K1_INLINE static void p521_ecmult_flush_dbl(p521_gej *r, int *pending_dbl) {
     if (*pending_dbl >= 3) {
-        p521_gej_tangent_double_n(r, *pending_dbl);
+        p521_gej_tangent_double_n_var(r, *pending_dbl, NULL);
         *pending_dbl = 0;
     } else {
         while (*pending_dbl > 0) {
