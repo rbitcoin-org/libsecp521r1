@@ -314,13 +314,15 @@ static int p521_ge_set_xo_var(p521_ge *r, const p521_fe *x, int odd) {
 static int p521_ge_set_xo_2way_var(p521_ge *r0, p521_ge *r1,
                                    const p521_fe *x0, int odd0,
                                    const p521_fe *x1, int odd1) {
-    p521_fe rhs0, rhs1;
+    p521_fe rhs0, rhs1, tx0, tx1;
     P521_FE_VERIFY(x0);
     P521_FE_VERIFY(x1);
-    r0->x = *x0;
-    r1->x = *x1;
-    p521_curve_rhs(&rhs0, x0);
-    p521_curve_rhs(&rhs1, x1);
+    tx0 = *x0;
+    tx1 = *x1;
+    p521_curve_rhs(&rhs0, &tx0);
+    p521_curve_rhs(&rhs1, &tx1);
+    r0->x = tx0;
+    r1->x = tx1;
     if (!p521_fe_sqrt_2way(&r0->y, &r1->y, &rhs0, &rhs1)) {
         return 0;
     }
@@ -875,11 +877,13 @@ SECP256K1_INLINE static void p521_gej_add_ge_z_var(p521_gej *r, const p521_gej *
 }
 
 /* Variable-time addition of true-affine b (on E) to a (in E'(z) Jacobian),
- * where z = bzinv and z_sq = bzinv^2. Uses madd-2007-bl (8M + 4S total);
- * falls back to curve-correct doubling on collision. Aliasing-safe for r == a. */
+ * where z = bzinv and z_sq = bzinv^2 (z_sq must be non-NULL). Uses madd-2007-bl
+ * (9M + 3S total); falls back to curve-correct doubling on collision.
+ * Aliasing-safe for r == a. */
 SECP256K1_INLINE static void p521_gej_add_zinv_z_var(p521_gej *r, const p521_gej *a, const p521_ge *b, const p521_fe *bzinv, const p521_fe *z_sq) {
     p521_fe az, z12, u2, s2, h, hh, i_fe, j_fe, rr, v, t1, t2;
-    P521_GEJ_VERIFY(a); P521_GE_VERIFY(b); P521_FE_VERIFY(bzinv);
+    VERIFY_CHECK(z_sq != NULL);
+    P521_GEJ_VERIFY(a); P521_GE_VERIFY(b); P521_FE_VERIFY(bzinv); P521_FE_VERIFY(z_sq);
     if (a->infinity) {
         p521_fe bz3;
         r->infinity = b->infinity;
@@ -929,7 +933,7 @@ SECP256K1_INLINE static void p521_gej_add_zinv_z_var(p521_gej *r, const p521_gej
     p521_fe_mul(&t2, &a->y, &j_fe);
     p521_fe_mul_int(&t2, 2);
     p521_fe_sub(&r->y, &t1, &t2, 2);
-    /* Wait: (a->z + h)^2 - a->z^2 - h^2 = 2 * a->z * h! (NOT az * h!) */
+    /* Z3 = (a->z + h)^2 - a->z^2 - h^2 = 2 * a->z * h (stays in E'(z) coordinates). */
     p521_fe_mul(&r->z, &a->z, &h);
     p521_fe_mul_int(&r->z, 2);
     p521_fe_normalize_weak(&r->z);

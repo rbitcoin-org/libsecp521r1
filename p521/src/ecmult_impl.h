@@ -194,7 +194,6 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
     int bits = 0, i;
     p521_ge pre_a[ECMULT_TABLE_SIZE_A];
     p521_fe zr[ECMULT_TABLE_SIZE_A];
-    int use_globalz = 0;
     p521_fe globalz, globalz_sq;
     const p521_fe *z_sq_ptr = NULL;
     p521_ge tmpa;
@@ -231,7 +230,6 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
         }
         p521_fe_sqr(&globalz_sq, &globalz);
         z_sq_ptr = &globalz_sq;
-        use_globalz = 1;
     }
 
     if (ng != NULL && !p521_scalar_is_zero(ng)) {
@@ -280,23 +278,15 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
                 }
                 if (n_g0) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g0, wg);
-                    if (use_globalz) {
-                        p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
-                    } else {
-                        p521_gej_add_ge_var(r, r, &tmpa, NULL);
-                    }
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
                 }
                 if (n_g1) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n_g1, wg);
-                    if (use_globalz) {
-                        p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
-                    } else {
-                        p521_gej_add_ge_var(r, r, &tmpa, NULL);
-                    }
+                    p521_gej_add_ge_var(r, r, &tmpa, NULL);
                 }
                 if (n_g) {
                     p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g, wg);
-                    if (use_globalz) {
+                    if (z_sq_ptr != NULL) {
                         p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
                     } else {
                         p521_gej_add_ge_var(r, r, &tmpa, NULL);
@@ -314,7 +304,7 @@ static void p521_ecmult(p521_gej *r, const p521_gej *a, const p521_scalar *na, c
                 }
             }
         }
-        if (use_globalz && !r->infinity) {
+        if (z_sq_ptr != NULL && !r->infinity) {
             p521_fe_mul(&r->z, &r->z, &globalz);
         }
     }
@@ -504,10 +494,8 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
     p521_fe globalz, globalz_sq;
     const p521_fe *z_sq_ptr = NULL;
     p521_ge tmpa;
-    int use_globalz = 0;
 
     if (na != NULL && !p521_scalar_is_zero(na) && a != NULL && !a->infinity) {
-        int coz_ok = 0;
 #ifdef VERIFY
         {
             unsigned char nabuf[66];
@@ -521,10 +509,7 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
 #endif
         bits_na = p521_ecmult_wnaf_i8(wnaf_na, P521_WNAF_HALF_LEN, na, SHORT_WINDOW_A);
         if (bits_na > bits) bits = bits_na;
-        if (p521_coz_odd_multiples_globalz(SHORT_TABLE_SIZE_A, pre_a, zr, &globalz, a)) {
-            coz_ok = 1;
-        }
-        if (!coz_ok) {
+        if (!p521_coz_odd_multiples_globalz(SHORT_TABLE_SIZE_A, pre_a, zr, &globalz, a)) {
             p521_gej aj;
             p521_gej_set_ge(&aj, a);
             p521_ecmult_odd_multiples_table(SHORT_TABLE_SIZE_A, pre_a, zr, &globalz, &aj);
@@ -532,7 +517,6 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
         }
         p521_fe_sqr(&globalz_sq, &globalz);
         z_sq_ptr = &globalz_sq;
-        use_globalz = 1;
     }
 
     if (ng != NULL && !p521_scalar_is_zero(ng)) {
@@ -568,7 +552,7 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
             }
             if (n_g0) {
                 p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g, n_g0, WINDOW_G);
-                if (use_globalz) {
+                if (z_sq_ptr != NULL) {
                     p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
                 } else {
                     p521_gej_add_ge_var(r, r, &tmpa, NULL);
@@ -576,7 +560,7 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
             }
             if (n_g1) {
                 p521_ecmult_table_get_ge_storage(&tmpa, p521_pre_g_261, n_g1, WINDOW_G);
-                if (use_globalz) {
+                if (z_sq_ptr != NULL) {
                     p521_gej_add_zinv_z_var(r, r, &tmpa, &globalz, z_sq_ptr);
                 } else {
                     p521_gej_add_ge_var(r, r, &tmpa, NULL);
@@ -594,7 +578,7 @@ static void p521_ecmult_short_a(p521_gej *r, const p521_ge *a, const p521_scalar
             }
         }
     }
-    if (use_globalz && !r->infinity) {
+    if (z_sq_ptr != NULL && !r->infinity) {
         p521_fe_mul(&r->z, &r->z, &globalz);
     }
 #endif
@@ -954,8 +938,10 @@ static int p521_scalar_bitlen_var(const p521_scalar *a) {
 /* Zero-copy batched affine addition directly from a signed comb table:
  * acc[i] += sign(code[i]) * tbl[idx(code[i])] for i = 0..n-1 in 5M + 1S per
  * active pair using a single Montgomery field inversion.
+ * Requires finite tbl entries and magnitude <= 1 on acc and tbl coordinates.
  * Keeps acc[i].x, acc[i].y at magnitude <= 1. Skips infinity acc[i] lanes
- * cleanly; returns 0 immediately on any x1 == x2 collision. */
+ * cleanly; returns 0 immediately on any x1 == x2 collision (leaving acc
+ * partially updated, which is fine because callers discard acc on 0). */
 static int p521_ge_add_batch_affine_indexed(p521_ge *acc, const p521_ge *tbl,
                                             const unsigned char *code, unsigned int mask,
                                             size_t n, p521_fe *dx, p521_fe *prefix, size_t *active) {
@@ -1028,8 +1014,11 @@ static int p521_ge_add_batch_affine_indexed(p521_ge *acc, const p521_ge *tbl,
 }
 
 /* Multi-group layer-batched paired affine comb table builder:
- * Builds n_groups signed-combination tables in tbls[g * stride ..] for groups
- * starting at idxs[0..total_rem-1] (each of size min(group_sz, total_rem - g*group_sz)).
+ * For each group g (size sz_g = min(group_sz, total_rem - g*group_sz)), builds
+ *   tbl_g[idx] = pts[idxs[off]] + sum_{j=1}^{sz_g-1} ((idx >> (j-1)) & 1 ? -pts[idxs[off+j]] : +pts[idxs[off+j]])
+ * at tbls[g * stride ..] (2^(sz_g - 1) finite entries, magnitude <= 1).
+ * Caller must supply tbls capacity >= n_groups * stride and dx/prefix capacity
+ * >= n_groups * (1 << (group_sz - 2)) (or >= 1 when group_sz == 1).
  * Shares ONE Montgomery inversion per layer across ALL n_groups tables (max_sz - 1
  * inversions total). Returns 0 immediately on any x-collision. */
 static int p521_comb_build_groups_affine(p521_ge *tbls, size_t stride,
@@ -1042,6 +1031,7 @@ static int p521_comb_build_groups_affine(p521_ge *tbls, size_t stride,
         size_t off = g * group_sz;
         size_t sz_g = (total_rem - off < group_sz) ? (total_rem - off) : group_sz;
         p521_ge *t = tbls + g * stride;
+        VERIFY_CHECK(!pts[idxs[off]].infinity);
         t[0] = pts[idxs[off]];
         p521_fe_normalize_weak(&t[0].x);
         p521_fe_normalize_weak(&t[0].y);
@@ -1160,16 +1150,20 @@ static int p521_comb_accum_tier(p521_ge *acc, p521_gej *fix_acc,
                                 p521_ge *tbl, size_t tbl_cap,
                                 p521_fe *dx, p521_fe *prefix, size_t dx_cap,
                                 size_t *active, unsigned char *code) {
-    size_t stride = (size_t)1 << (group_sz - 1);
-    size_t max_half = (group_sz > 1) ? ((size_t)1 << (group_sz - 2)) : 1U;
-    size_t by_tbl = tbl_cap / stride;
-    size_t by_dx = dx_cap / max_half;
-    size_t max_batch = (by_tbl < by_dx) ? by_tbl : by_dx;
-    int band = (dx_cap >= (size_t)tier_L) ? tier_L : (int)dx_cap;
-    size_t pos = 0;
+    size_t stride, max_half, by_tbl, by_dx, max_batch, pos = 0;
+    int band;
 
+    VERIFY_CHECK(group_sz >= 1 && group_sz <= 8 && tier_L >= 1 && tier_L <= 521);
+    stride = (size_t)1 << (group_sz - 1);
+    max_half = (group_sz > 1) ? ((size_t)1 << (group_sz - 2)) : 1U;
+    by_tbl = tbl_cap / stride;
+    by_dx = dx_cap / max_half;
+    max_batch = (by_tbl < by_dx) ? by_tbl : by_dx;
+    band = (dx_cap >= (size_t)tier_L) ? tier_L : (int)dx_cap;
+
+    VERIFY_CHECK(max_batch >= 1);
     if (max_batch < 1) {
-        max_batch = 1;
+        return 0;
     }
     while (pos < count) {
         size_t rem = count - pos;

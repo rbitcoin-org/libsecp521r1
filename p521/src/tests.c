@@ -538,8 +538,20 @@ static void run_group_tests(void) {
 
             p521_fe_set_int(&bad_x, 3); /* off-curve x = 3 */
             p521_fe_normalize_var(&g_cp.y);
-            CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &zero, 0, &g_cp.x, p521_fe_is_odd(&g_cp.y)) == 1);
-            CHECK(p521_ge_eq_var(&q0, &p0) && p521_ge_eq_var(&q1, &g_cp));
+            {
+                int o0, o1;
+                p521_ge neg_p0, neg_g;
+                p521_ge_neg(&neg_p0, &p0);
+                p521_ge_neg(&neg_g, &g_cp);
+                for (o0 = 0; o0 <= 1; o0++) {
+                    for (o1 = 0; o1 <= 1; o1++) {
+                        int g_odd = p521_fe_is_odd(&g_cp.y);
+                        CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &zero, o0, &g_cp.x, o1) == 1);
+                        CHECK(p521_ge_eq_var(&q0, o0 ? &neg_p0 : &p0));
+                        CHECK(p521_ge_eq_var(&q1, (o1 == g_odd) ? &g_cp : &neg_g));
+                    }
+                }
+            }
             CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &bad_x, 0, &g_cp.x, 0) == 0);
             CHECK(p521_ge_set_xo_2way_var(&q0, &q1, &zero, 0, &bad_x, 0) == 0);
         }

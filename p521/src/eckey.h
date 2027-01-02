@@ -19,6 +19,8 @@
  * Byte 0 MUST be 0x08..0x0B (0000 10 [y_0:1] [x_520:0]); remaining 520 bits are x < p.
  * Accepts x = 0 (0x08/0x0A || 0x00^65); rejects 0x00^66. */
 static int p521_eckey_pubkey_parse_packed(p521_ge *elem, const unsigned char *pub66);
+/* Parse two typed 66-byte packed pubkeys via 2-way interleaved square root.
+ * Outputs e0/e1 must be distinct. Returns 1 iff both succeed; on 0 outputs are unspecified. */
 static int p521_eckey_pubkey_parse_packed_2way(p521_ge *e0, p521_ge *e1,
                                                const unsigned char *p0, const unsigned char *p1);
 

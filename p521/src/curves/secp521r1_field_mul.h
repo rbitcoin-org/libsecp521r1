@@ -198,7 +198,7 @@ static void p521_fe_sqr_inner(uint32_t *r, const uint32_t *a) {
     p521_fe32_unpack25(r, cols);
 }
 #else
-/* 3x3 Karatsuba field multiplication (54 products, B^9 = 2^522 == 2 mod p).
+/* 3x3 Karatsuba field multiplication (54 products, X = 2^58, X^9 = 2^522 == 2 mod p).
  * Invariant: at contractual max input magnitude 8 (limbs <= 16*M, top <= 16*MTOP),
  * sum digits stay < 2^63, raw 3x3 columns stay <= 75% of 2^128, cross-product
  * subtractions never underflow, and folded accumulator rows stay <= 93.75% of 2^128.

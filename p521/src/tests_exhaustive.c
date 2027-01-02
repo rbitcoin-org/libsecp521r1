@@ -511,9 +511,9 @@ int main(void) {
         p521_ecmult_short_a(&got_j, &neg_g, &na, &na);
         CHECK(p521_gej_is_infinity(&got_j));
 
-        /* Commit 2 helpers: non-affine a->z != 1 in p521_ecmult, tangent_double_n_var
-         * (infinity, count=0..6, z_sq != NULL), coz_odd_multiples_globalz (n=1,2,8),
-         * and E'(z) doubling/cancellation branches in add_ge_z_var / add_zinv_z_var. */
+        /* Global-Z and variable-time tangent-doubling helpers: non-affine a->z != 1
+         * in p521_ecmult, tangent_double_n_var (infinity, count=0..6, z_sq != NULL),
+         * coz_odd_multiples_globalz (n=1,2,8), and E'(z) doubling/cancellation branches. */
         {
             p521_fe z_sc, z_sq;
             p521_ge pre[8], ref_pt, neg_pt, got_pt;
@@ -689,10 +689,12 @@ int main(void) {
             }
         }
 
-        /* Single-tier group sizes 1..9 in the 128-bit, 384-bit, and 521-bit tiers. */
+        /* Single-tier group sizes 1..9 in the 128-bit, 384-bit, and 521-bit tiers
+         * using varied scalars (exercising nonzero table indices, negated lookups, and even fixups). */
         {
             p521_scalar sc_short[9], sc_med[9], sc_full[9];
             for (i = 0; i < 9; i++) {
+                unsigned char sb[66];
                 int ov = 0;
                 p521_scalar_set_b66(&sc_short[i], sc_b66[3], &ov); /* 2^128 - 1 */
                 CHECK(!ov);
@@ -703,6 +705,22 @@ int main(void) {
                 if (i == 3) {
                     p521_scalar_set_b66(&sc_full[i], sc_b66[7], &ov); /* n - 2 */
                     CHECK(!ov);
+                } else if (i > 0) {
+                    memset(sb, 0, 66);
+                    sb[65] = (unsigned char)(i * 19 + 3);
+                    sb[64] = (unsigned char)(i * 37);
+                    p521_scalar_negate(&sc_short[i], &sc_short[i]);
+                    {
+                        p521_scalar d_sc;
+                        p521_scalar_set_b66(&d_sc, sb, &ov);
+                        CHECK(!ov);
+                        p521_scalar_add(&sc_short[i], &sc_short[i], &d_sc);
+                        p521_scalar_negate(&sc_short[i], &sc_short[i]);
+                        p521_scalar_negate(&sc_med[i], &sc_med[i]);
+                        p521_scalar_add(&sc_med[i], &sc_med[i], &d_sc);
+                        p521_scalar_negate(&sc_med[i], &sc_med[i]);
+                        p521_scalar_add(&sc_full[i], &sc_full[i], &d_sc);
+                    }
                 }
             }
             for (n = 1; n <= 9; n++) {
@@ -732,20 +750,25 @@ int main(void) {
             }
         }
 
-        /* Multi-group batching (n=20) with tight scratch (min caps) vs 512 KB scratch
-         * (upsized multi-group + single-inversion band), plus p521_ecmult_multi_var comb path. */
+        /* Multi-group batching (n=20) with tight scratch (128/128), medium scratch
+         * (512/384, sized via sizeof so 21x25+VERIFY hits it too), and 512 KB scratch
+         * (1024/521 single-inversion band), plus p521_ecmult_multi_var comb path. */
         {
             p521_ge pts20[20];
             p521_scalar scs20[20];
             struct ex_multi_data mcb;
             size_t tight_sz = p521_batch_comb_min_scratch_bytes(20) + P521_BATCH_COMB_SCRATCH_OBJECTS * 16 + 1024;
+            size_t med_sz = 521U * sizeof(p521_ge) + 512U * sizeof(p521_ge)
+                          + 2U * 384U * sizeof(p521_fe) + (384U + 60U) * sizeof(size_t) + 521U
+                          + P521_BATCH_COMB_SCRATCH_OBJECTS * 16 + 1024;
             secp521r1_scratch_space *sc_tight = secp521r1_scratch_space_create(ctx, tight_sz);
+            secp521r1_scratch_space *sc_med512 = secp521r1_scratch_space_create(ctx, med_sz);
             secp521r1_scratch_space *sc_big512 = secp521r1_scratch_space_create(ctx, 512U * 1024U);
             size_t max_big_before;
-            CHECK(sc_tight != NULL && sc_big512 != NULL);
+            CHECK(sc_tight != NULL && sc_med512 != NULL && sc_big512 != NULL);
             for (i = 0; i < 20; i++) {
                 unsigned char kb[66];
-                p521_scalar k;
+                p521_scalar k, d_sc;
                 p521_gej pj;
                 int ov = 0;
                 p521_testrand_b66_test(kb);
@@ -756,11 +779,13 @@ int main(void) {
                 }
                 p521_ecmult_gen(&ctx->ecmult_gen_ctx, &pj, &k);
                 p521_ge_set_gej_var(&pts20[i], &pj);
-                p521_scalar_set_b66(&scs20[i], sc_b66[(i % 3 == 0) ? 3 : ((i % 3 == 1) ? 5 : 6)], &ov);
+                /* Subtract a small offset on every index so scalars stay inside their tier
+                 * and exercise nonzero table indices / negated lookups in every group. */
+                p521_scalar_set_b66(&scs20[i], sc_b66[(i % 3 == 0) ? 3 : ((i % 3 == 1) ? 5 : 7)], &ov);
                 CHECK(!ov);
-                if (i & 1U) {
-                    p521_scalar_add(&scs20[i], &scs20[i], &p521_scalar_one);
-                }
+                p521_scalar_set_int(&d_sc, (unsigned int)(i * 17 + 1));
+                p521_scalar_negate(&d_sc, &d_sc);
+                p521_scalar_add(&scs20[i], &scs20[i], &d_sc);
             }
             p521_gej_set_infinity(&ref);
             gej_mul_simple_ex(&ref, &p521_ge_const_g, &g_sc);
@@ -769,6 +794,8 @@ int main(void) {
                 p521_gej_add_var(&ref, &ref, &term, NULL);
             }
             CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_tight, &got, &g_sc, pts20, scs20, 20) == 1);
+            CHECK(p521_gej_eq_var(&got, &ref));
+            CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_med512, &got, &g_sc, pts20, scs20, 20) == 1);
             CHECK(p521_gej_eq_var(&got, &ref));
             CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_big512, &got, &g_sc, pts20, scs20, 20) == 1);
             CHECK(p521_gej_eq_var(&got, &ref));
@@ -790,30 +817,74 @@ int main(void) {
             CHECK(p521_ecmult_multi_var(&ctx->error_callback, sc_comb, &got, &g_sc, ex_multi_cb, &mcb, 11) == 0);
             CHECK(secp256k1_scratch_max_allocation(&ctx->error_callback, sc_comb, 0) == max_big_before);
 
+            /* Cross-group collision (singleton short-tier pt == singleton full-tier pt -> hits indexed add collision)
+             * and later-group collision (group 1 of a 2-group short-tier build). */
+            {
+                p521_ge col_m[10];
+                p521_scalar col_s[10];
+                size_t ci;
+                int ov = 0;
+                for (ci = 0; ci < 10; ci++) {
+                    col_m[ci] = pts20[ci];
+                    p521_scalar_set_int(&col_s[ci], (unsigned int)(2 * ci + 1));
+                }
+                /* Later-group collision: pts[6] == pts[7] inside group 1 of short tier. */
+                col_m[7] = pts20[6];
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_big512, &got, NULL, col_m, col_s, 10) == 0);
+                /* Cross-tier accumulator collision: singleton pts[0] in short tier (scalar 1)
+                 * and singleton pts[0] in full tier (scalar 2^384), with col_s[1..6] == 0 so
+                 * the med tier stays empty and full tier hits dx == 0 in indexed batch add. */
+                col_m[7] = pts20[0];
+                for (ci = 1; ci < 7; ci++) {
+                    p521_scalar_set_int(&col_s[ci], 0);
+                }
+                p521_scalar_set_b66(&col_s[7], sc_b66[6], &ov); /* 2^384 (full tier) */
+                CHECK(!ov);
+                CHECK(p521_ecmult_batch_comb(&ctx->error_callback, sc_big512, &got, NULL, col_m, col_s, 8) == 0);
+            }
+
             secp521r1_scratch_space_destroy(ctx, sc_tight);
+            secp521r1_scratch_space_destroy(ctx, sc_med512);
             secp521r1_scratch_space_destroy(ctx, sc_big512);
         }
 
-        /* Direct tests of p521_eckey_pubkey_parse_packed_2way (x=0, G, bad headers, off-curve x). */
+        /* Direct tests of p521_eckey_pubkey_parse_packed_2way (x=0, G, all 4 parity combos, x==p, bad headers, off-curve x). */
         {
             p521_fe zero;
-            p521_ge p0, g_cp = p521_ge_const_g, q0, q1;
-            unsigned char enc_p0[66], enc_g[66], enc_bad_hdr[66], enc_bad_x[66];
+            p521_ge p0, neg_p0_loc, g_cp = p521_ge_const_g, neg_g, q0, q1;
+            unsigned char enc_p0[66], enc_g[66], enc_bad_hdr[66], enc_bad_x[66], enc_xp[66];
+            int o0, o1;
             p521_fe_set_int(&zero, 0);
             CHECK(p521_ge_set_xo_var(&p0, &zero, 0) == 1);
+            p521_ge_neg(&neg_p0_loc, &p0);
+            p521_ge_neg(&neg_g, &g_cp);
             CHECK(p521_eckey_pubkey_serialize_packed(&p0, enc_p0) == 1);
             CHECK(p521_eckey_pubkey_serialize_packed(&g_cp, enc_g) == 1);
+            for (o0 = 0; o0 <= 1; o0++) {
+                for (o1 = 0; o1 <= 1; o1++) {
+                    unsigned char e0[66], e1[66];
+                    memcpy(e0, enc_p0, 66);
+                    memcpy(e1, enc_g, 66);
+                    e0[0] = (unsigned char)((e0[0] & 0xfdU) | (o0 ? 0x02U : 0x00U));
+                    e1[0] = (unsigned char)((e1[0] & 0xfdU) | (o1 ? 0x02U : 0x00U));
+                    CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, e0, e1) == 1);
+                    CHECK(p521_ge_eq_var(&q0, o0 ? &neg_p0_loc : &p0));
+                    CHECK(p521_ge_eq_var(&q1, o1 ? &neg_g : &g_cp));
+                }
+            }
             memcpy(enc_bad_hdr, enc_g, 66);
             enc_bad_hdr[0] = 0x00;
             memset(enc_bad_x, 0, 66);
             enc_bad_x[0] = 0x08;
             enc_bad_x[65] = 0x03;
-            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_g) == 1);
-            CHECK(p521_ge_eq_var(&q0, &p0) && p521_ge_eq_var(&q1, &g_cp));
+            memset(enc_xp, 0xff, 66);
+            enc_xp[0] = 0x09; /* x == 2^521 - 1 == p (non-canonical) */
             CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_bad_hdr, enc_g) == 0);
             CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_bad_hdr) == 0);
             CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_bad_x, enc_g) == 0);
             CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_bad_x) == 0);
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_xp, enc_g) == 0);
+            CHECK(p521_eckey_pubkey_parse_packed_2way(&q0, &q1, enc_p0, enc_xp) == 0);
         }
 
         /* Forced collisions (P_i == P_j and P_i == -P_j) must return 0 and restore scratch. */

@@ -70,12 +70,19 @@ def check_bounds():
     r02 = mul3(sa02, sa02)
     r12 = mul3(sa12, sa12)
     assert max(r01 + r02 + r12) <= (3 << 126), "64-bit 3x3 Karatsuba raw col exceeds 75% of 2^128"
-    assert all(r01[k] >= p0[k] + p1[k] for k in range(5))
+    assert all(r01[k] >= p0[k] + p1[k] for k in range(5))  # algebraic: cross terms >= 0
     assert all(r02[k] >= p0[k] + p2[k] for k in range(5))
     assert all(r12[k] >= p1[k] + p2[k] for k in range(5))
     q01 = [r01[k] - p0[k] - p1[k] for k in range(5)]
     q02 = [r02[k] - p0[k] - p2[k] for k in range(5)]
     q12 = [r12[k] - p1[k] - p2[k] for k in range(5)]
+    # Pre-shift bundles fed to (<< 1) / p521_u128_add2 must stay < 2^127.
+    assert p1[3] + q02[3] + q12[0] < (1 << 127)
+    assert p1[4] + q02[4] + q12[1] < (1 << 127)
+    assert q12[2] < (1 << 127)
+    assert q12[3] + p2[0] < (1 << 127)
+    assert q12[4] + p2[1] < (1 << 127)
+    assert p2[2] < (1 << 127) and p2[3] < (1 << 127) and p2[4] < (1 << 127)
     out64 = [
         p0[0] + 2 * (p1[3] + q02[3] + q12[0]),
         p0[1] + 2 * (p1[4] + q02[4] + q12[1]),
@@ -87,6 +94,47 @@ def check_bounds():
         q01[4] + p1[1] + q02[1] + 2 * p2[4],
         p1[2] + q02[2],
     ]
+    # Verify folded columns match direct schoolbook convolution mod (2^522 - 2)
+    # on both worst-case bounds and asymmetric distinct-limb (a != b) vectors.
+    def fold_cols(xv, yv):
+        def m3(u, v):
+            acc3 = [0] * 5
+            for ii in range(3):
+                for jj in range(3):
+                    acc3[ii + jj] += u[ii] * v[jj]
+            return acc3
+        p0v, p1v, p2v = m3(xv[0:3], yv[0:3]), m3(xv[3:6], yv[3:6]), m3(xv[6:9], yv[6:9])
+        s01x = [xv[k] + xv[k + 3] for k in range(3)]
+        s01y = [yv[k] + yv[k + 3] for k in range(3)]
+        s02x = [xv[k] + xv[k + 6] for k in range(3)]
+        s02y = [yv[k] + yv[k + 6] for k in range(3)]
+        s12x = [xv[k + 3] + xv[k + 6] for k in range(3)]
+        s12y = [yv[k + 3] + yv[k + 6] for k in range(3)]
+        q01v = [m3(s01x, s01y)[k] - p0v[k] - p1v[k] for k in range(5)]
+        q02v = [m3(s02x, s02y)[k] - p0v[k] - p2v[k] for k in range(5)]
+        q12v = [m3(s12x, s12y)[k] - p1v[k] - p2v[k] for k in range(5)]
+        return [
+            p0v[0] + 2 * (p1v[3] + q02v[3] + q12v[0]),
+            p0v[1] + 2 * (p1v[4] + q02v[4] + q12v[1]),
+            p0v[2] + 2 * q12v[2],
+            p0v[3] + q01v[0] + 2 * (q12v[3] + p2v[0]),
+            p0v[4] + q01v[1] + 2 * (q12v[4] + p2v[1]),
+            q01v[2] + 2 * p2v[2],
+            q01v[3] + p1v[0] + q02v[0] + 2 * p2v[3],
+            q01v[4] + p1v[1] + q02v[1] + 2 * p2v[4],
+            p1v[2] + q02v[2],
+        ]
+
+    for xv, yv in (
+        (a64, a64),
+        ([11 + 7 * k for k in range(9)], [101 + 13 * k * k for k in range(9)]),
+        ([1 << (5 + 5 * k) for k in range(9)], [(1 << 50) - 3 * k - 1 for k in range(9)]),
+    ):
+        sb64 = [0] * 9
+        for ii in range(9):
+            for jj in range(9):
+                sb64[(ii + jj) % 9] += (2 if ii + jj >= 9 else 1) * xv[ii] * yv[jj]
+        assert fold_cols(xv, yv) == sb64, "64-bit 3x3 Karatsuba fold mismatch vs schoolbook"
     carry = 0
     for k in range(9):
         col = carry + out64[k]
@@ -286,13 +334,13 @@ def emit_mul64():
     """Emit straight-line 9x58 3x3 Karatsuba mul (54 products) and direct sqr (45 products)
     for native __int128 and int128_struct.
 
-    A = A0 + A1*B^3 + A2*B^6, B = B0 + B1*B^3 + B2*B^6 (B = 2^58, B^3 = 2^174, B^9 = 2^522 == 2 mod p).
+    A = A0 + A1*X^3 + A2*X^6, B = B0 + B1*X^3 + B2*X^6 (X = 2^58, X^3 = 2^174, X^9 = 2^522 == 2 mod p).
     Six 3x3 limb products (P0, P1, P2, Q01, Q02, Q12) reduce 64-bit multiplication from
     66 (4+5 Karatsuba) to 54 products with zero bias terms at full MUL_MAG = 8.
     """
     out = []
     # ---- Native __int128 path ----
-    out.append("/* 3x3 Karatsuba field multiplication (54 products, B^9 = 2^522 == 2 mod p).")
+    out.append("/* 3x3 Karatsuba field multiplication (54 products, X = 2^58, X^9 = 2^522 == 2 mod p).")
     out.append(" * Invariant: at contractual max input magnitude 8 (limbs <= 16*M, top <= 16*MTOP),")
     out.append(" * sum digits stay < 2^63, raw 3x3 columns stay <= 75% of 2^128, cross-product")
     out.append(" * subtractions never underflow, and folded accumulator rows stay <= 93.75% of 2^128.")

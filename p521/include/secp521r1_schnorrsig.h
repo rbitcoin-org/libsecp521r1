@@ -96,8 +96,8 @@ SECP521R1_API SECP521R1_WARN_UNUSED_RESULT int secp521r1_schnorrsig_verify(
  * 128-bit randomizers in 0..2^128-1, negated points -R_i and -P_i with short
  * scalars +a_i and +(a_i * e_i)).
  *
- * When n_sigs >= 8 and scratch provides enough space (~200 KB for n_sigs = 64
- * on 64-bit targets), uses single-pass prep, pubkey deduplication, and the
+ * When n_sigs >= 8 and scratch provides enough space (~170 KB for n_sigs = 64
+ * on 64-bit targets; 512 KB enables full multi-group table batching), uses single-pass prep, pubkey deduplication, and the
  * batched-affine shared-tooth comb MSM; otherwise falls back cleanly to Co-Z
  * Strauss (or individual verification when scratch is NULL or too small).
  *

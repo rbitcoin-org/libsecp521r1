@@ -84,7 +84,7 @@ All 10 public C89/C++ headers live in `p521/include/`:
   *MuSig2 caveat:* formal MuSig2 security proofs assume a full-group challenge
   hash; the 256-bit `bip-schnorr-secp521r1` challenge has no known concrete attack, but the
   adapted proof remains open (see [doc/musig.md](doc/musig.md)).
-- **Constant-time secret paths:** `9×58` (`uint128`, 4+5 Karatsuba) and `21×25`
+- **Constant-time secret paths:** `9×58` (`uint128`, 3×3 Karatsuba, 54 products) and `21×25`
   (`uint64`, `18×29` 9+9 Karatsuba) Mersenne fields with pure bit-arithmetic
   and `volatile` mask barriers, Bernstein–Yang `modinv64`/`modinv32` (`9×62` /
   `18×30`, with machine-checked `b = 521` termination bounds in
@@ -140,20 +140,21 @@ alongside estimated **peak call-chain stack depth** (including callees):
 | Function / Call Chain | `9×58` (`W_A=6`) | `9×58` (`W_A=4`) | `21×25` (`W_A=6`) | `21×25` (`W_A=4`) |
 |---|---:|---:|---:|---:|
 | `p521_ecmult_verify_antipa` (frame) | `9.7 KB` | `4.9 KB`* | `10.9 KB` | `5.3 KB`* |
-| `p521_ecmult_short_a` (frame, bip-schnorr-secp521r1 verify) | `5.5 KB` | `2.8 KB` | `6.0 KB` | `3.0 KB` |
-| `p521_ecmult_strauss_batch` (frame, `BatchVerify`) | `1.7 KB` | `1.7 KB` | `1.8 KB` | `1.8 KB` |
-| `p521_ecmult` (frame) | `5.7 KB` | `3.1 KB` | `6.3 KB` | `3.3 KB` |
+| `p521_ecmult_short_a` (frame, bip-schnorr-secp521r1 verify, `SHORT_WINDOW_A ≤ 5`) | `3.7 KB` | `2.8 KB` | `4.0 KB` | `3.0 KB` |
+| `p521_ecmult_batch_comb` / `p521_comb_accum_tier` (frame, `BatchVerify` comb) | `1.9 / 1.5 KB` | `1.9 / 1.5 KB` | `1.9 / 1.7 KB` | `1.9 / 1.7 KB` |
+| `p521_ecmult_strauss_batch` (frame, `BatchVerify` fallback) | `1.8 KB` | `1.8 KB` | `1.8 KB` | `1.8 KB` |
+| `p521_ecmult` (frame) | `5.7 KB` | `3.0 KB` | `6.3 KB` | `3.2 KB` |
 | `p521_ecmult_const_blinded` (frame / +`build_table`) | `2.5 / 4.3 KB` | `2.5 / 4.3 KB` | `2.8 / 4.9 KB` | `2.8 / 4.9 KB` |
 | `p521_ecmult_multi_simple_var` (frame) | `1.2 KB` | `1.2 KB` | `1.1 KB` | `1.1 KB` |
-| **Peak chain: Schnorr verify** (`verify` → `short_a` → `coz`) | `8.2 KB` | `5.5 KB` | `9.1 KB` | `6.0 KB` |
-| **Peak chain: Schnorr sign** (`sign_internal` → self-verify / `ecmult_gen` → `tree11`) | `10.1 KB`† | `9.3 KB` | `11.1 KB`† | `10.5 KB` |
-| **Peak chain: BatchVerify** (`verify_batch` → `multi_var` → `strauss_batch` → `odd_multiples_table` + caller scratch) | `4.5 KB` + scratch‡ | `4.5 KB` + scratch‡ | `4.6 KB` + scratch‡ | `4.6 KB` + scratch‡ |
+| **Peak chain: Schnorr verify** (`verify` → `short_a` → `coz`) | `~6.4 KB` | `~5.5 KB` | `~7.0 KB` | `~6.0 KB` |
+| **Peak chain: Schnorr sign** (`sign_internal` → self-verify / `ecmult_gen` → `tree11`) | `9.3 KB`† | `9.3 KB` | `10.5 KB`† | `10.5 KB` |
+| **Peak chain: BatchVerify** (`verify_batch` → `batch_comb` → `comb_accum_tier` + caller scratch) | `~5.2 KB`* + scratch‡ | `~5.2 KB`* + scratch‡ | `~5.5 KB`* + scratch‡ | `~5.5 KB`* + scratch‡ |
 | **Peak chain: MuSig2 partial verify** (`partial_sig_verify` → `verify_eq` → `antipa` → `coz`) | `15.3 KB` | `8.9 KB` | `17.0 KB` | `9.8 KB` |
 | **Peak chain: MuSig2 keyagg** (`pubkey_agg` → `simple_var` → `ecmult` → `coz`) | `9.7 KB` | `7.1 KB` | `10.5 KB` | `7.5 KB` |
 | **Peak chain: ECDSA verify / recover** (`ecdsa_verify` → `ecmult` → `coz`) | `8.6 KB` | `6.0 KB` | `9.6 KB` | `6.6 KB` |
 | **Peak chain: ECDH / `ecmult_const_blinded`** (`blinded` → `build_table` → `coz`) | `~6.1 KB` | `~6.1 KB` | `~6.9 KB` | `~6.9 KB` |
 
-<sub>*At `-DP521_WINDOW_A=4`, GCC inlines `p521_ecmult_verify_antipa` into `p521_schnorr_verify_equation` (4.9 KB / 5.3 KB combined frame). At `-DP521_WINDOW_A=2`, `p521_ecmult_short_a` drops to `2.1 KB` / `2.2 KB`, `p521_ecmult_strauss_batch` to `1.6 KB` / `1.7 KB`, and `p521_ecmult` to `2.4 KB` / `2.5 KB`. †`p521_schnorrsig_sign_internal` self-verifies before returning: at `W_A=6` the verify leg dominates (`10.1 KB` / `11.1 KB`), whereas at `W_A≤4` the `ecmult_gen` → `tree11` leg sets a floor of `9.3 KB` / `10.5 KB` that `W_A` does not reduce (self-verify drops to `7.4 KB` / `8.0 KB` at `W_A=4`). ‡`verify_batch` is `3.8 KB` before table building (`odd_multiples_table`: `0.8 / 0.9 KB`); with `NULL` or undersized scratch, `BatchVerify` falls back to single `secp521r1_schnorrsig_verify` (`~9.4 KB` / `~6.7 KB` on `9×58` at `W_A=6`/`4`; `~10.4 KB` / `~7.3 KB` on `21×25` at `W_A=6`/`4`). At the default `W_A=6`, `21×25` MuSig2 partial verify (`17.0 KB`) exceeds 16 KB thread stacks and `9×58` (`15.3 KB` through `coz`, `~16.1 KB` to leaf callees) leaves minimal headroom; use `-DP521_WINDOW_A=4` or `2` on constrained MCUs. `p521_ecmult_const_blinded` keeps `p521_ecmult_const_build_table` and the scalar loops `noinline` so per-function frames stay well under `-Wframe-larger-than=5120` (while total call-chain depth through `coz_odd_multiples_build` is ~6.1 / 6.9 KB). `secp521r1_musig_pubkey_agg` passes `scratch = NULL` to `p521_ecmult_multi_var` (matching upstream `libsecp256k1`), using `p521_ecmult_multi_simple_var`. CI enforces `-Wframe-larger-than=6144` on `-DP521_WINDOW_A=4` (`9×58` and `21×25`) and `-Wframe-larger-than=5120` on `-DP521_WINDOW_A=2` (`9×58` and `21×25`).</sub>
+<sub>*At `-DP521_WINDOW_A=4`, GCC inlines `p521_ecmult_verify_antipa` into `p521_schnorr_verify_equation` (`4.9 KB` / `5.3 KB` combined frame). At `-DP521_WINDOW_A=2`, `p521_ecmult_short_a` drops to `2.1 KB` / `2.2 KB`, `p521_ecmult_strauss_batch` to `1.6 KB` / `1.7 KB`, and `p521_ecmult` to `2.4 KB` / `2.5 KB`. †`p521_schnorrsig_sign_internal` self-verifies before returning, and with `SHORT_WINDOW_A ≤ 5` the `ecmult_gen` → `tree11` leg (`9.3 KB` / `10.5 KB`) dominates at all `W_A` (self-verify is `~8.3 KB` / `~9.0 KB` at `W_A=6`, dropping to `~7.4 KB` / `~8.0 KB` at `W_A=4`). ‡`secp521r1_schnorrsig_verify_batch` (`1.7 KB` / `1.9 KB`) → `p521_ecmult_batch_comb` (`1.9 KB`) → `p521_comb_accum_tier` (`1.5 KB` / `1.7 KB`) excludes small leaf callees (e.g. `p521_fe_inv_var`) and uses `~170 KB` min caller scratch on `9×58` (`~189 KB` on `21×25`) for `n_sigs = 64`, opportunistically upsizing to full multi-group table batching at `512 KB`. With `NULL` or undersized scratch, `BatchVerify` falls back to Co-Z Strauss (when scratch holds ≥ 4 points) or single `secp521r1_schnorrsig_verify` (`~8.1 KB` / `~7.2 KB` on `9×58` at `W_A=6`/`4`; `~8.9 KB` / `~7.9 KB` on `21×25` at `W_A=6`/`4`). At the default `W_A=6`, `21×25` MuSig2 partial verify (`17.0 KB`) exceeds 16 KB thread stacks and `9×58` (`15.3 KB` through `coz`, `~16.1 KB` to leaf callees) leaves minimal headroom; use `-DP521_WINDOW_A=4` or `2` on constrained MCUs. `p521_ecmult_const_blinded` keeps `p521_ecmult_const_build_table` and the scalar loops `noinline` so per-function frames stay well under `-Wframe-larger-than=5120` (while total call-chain depth through `coz_odd_multiples_build` is ~6.1 / 6.9 KB). `secp521r1_musig_pubkey_agg` passes `scratch = NULL` to `p521_ecmult_multi_var` (matching upstream `libsecp256k1`), using `p521_ecmult_multi_simple_var`. CI enforces `-Wframe-larger-than=6144` on `-DP521_WINDOW_A=4` (`9×58` and `21×25`) and `-Wframe-larger-than=5120` on `-DP521_WINDOW_A=2` (`9×58` and `21×25`).</sub>
 
 For constrained MCUs and hardware wallets (e.g., 16 KB thread stacks and tight
 flash budgets), compile with `-DP521_WINDOW_A=4` (valid range `2..6`; `2` cuts
@@ -207,13 +208,19 @@ of many contributors in the Bitcoin and cryptography communities:
   odd-multiples table construction, and single batched Montgomery inversion.
 - **Erik Aronesty (`earonesty`, [`earonesty/libsecp521r1`](https://github.com/earonesty/libsecp521r1), [MIT license](LICENSES/earonesty-libsecp521r1-MIT.txt)):**
   P-521 field multiplication, variable-base blinding, and verification
-  methodology adapted here — specifically the 4+5 Karatsuba `9×58` and `18×29`
-  9+9 Karatsuba field multiplication schedules (`gen_curve.py`), 128-bit scalar
+  methodology adapted here — specifically the `18×29` 9+9 Karatsuba and prior
+  4+5 Karatsuba `9×58` field multiplication schedules (`gen_curve.py`; `9×58`
+  now uses a 54-product 3×3 Karatsuba schedule), 128-bit scalar
   (`k + b·n`) + projective blinding and proven incomplete-addition prefix bounds
   for variable-base `ecmult_const` (`verify_ecmult_const_bounds.py`), compiler
   mask-reload constant-time barriers, deterministic `s == 0` ECDSA nonce-retry
   testing, Welch *t*-test statistical timing screening (`timing_samples.c` /
   `check_timing.py`), and `gcov` JSON coverage reporting (`check_coverage.py`).
+- **Dario Anongba ([`darioAnongba/libp521-rs`](https://github.com/darioAnongba/libp521-rs), MIT license):**
+  P-521 `BatchVerify` and field optimization ideas studied and independently
+  re-implemented in pure portable C89 here — including batched-affine
+  shared-tooth comb multi-scalar multiplication, `globalz` zero-inversion
+  table construction, and interleaved square-root evaluation.
 - **`rbitcoin-org/libbkcurves` ([`rbitcoin-org/libbkcurves`](https://github.com/rbitcoin-org/libbkcurves)):**
   Shared dual-tree fork architecture, `UPSTREAM.md` blob-hash synchronization
   enforcement, true `EXHAUSTIVE_TEST_ORDER` methodology, and ephemeral GCP Spot

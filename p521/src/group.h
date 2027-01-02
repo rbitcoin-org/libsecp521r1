@@ -39,6 +39,8 @@ typedef struct {
 
 static void p521_ge_set_xy(p521_ge *r, const p521_fe *x, const p521_fe *y);
 static int p521_ge_set_xo_var(p521_ge *r, const p521_fe *x, int odd);
+/* Parse two (x, y-parity) points via 2-way interleaved square root. Outputs
+ * r0/r1 must be distinct. Returns 1 iff both succeed; on 0 outputs are unspecified. */
 static int p521_ge_set_xo_2way_var(p521_ge *r0, p521_ge *r1,
                                    const p521_fe *x0, int odd0,
                                    const p521_fe *x1, int odd1);

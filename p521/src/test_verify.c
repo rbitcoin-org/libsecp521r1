@@ -2046,12 +2046,12 @@ static void test_schnorr_batch_verify(const secp521r1_context *ctx) {
         l_ptrs[1] = msg_lens[0];
         p_ptrs[1] = pk_ptrs[0];
         CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, s_ptrs, m_ptrs, l_ptrs, p_ptrs, 64) == 1);
-        /* Duplicate R_i with one corrupted signature must return 0. */
-        memcpy(bad_sk_sig, sig_ptrs[17], 131);
+        /* Duplicate R_i with one corrupted signature (in the duplicate pair) must return 0. */
+        memcpy(bad_sk_sig, sig_ptrs[0], 131);
         bad_sk_sig[130] ^= 0x01U;
-        s_ptrs[17] = bad_sk_sig;
+        s_ptrs[1] = bad_sk_sig;
         CHECK(secp521r1_schnorrsig_verify_batch(ctx, sc_big, s_ptrs, m_ptrs, l_ptrs, p_ptrs, 64) == 0);
-        s_ptrs[17] = sig_ptrs[17];
+        s_ptrs[1] = sig_ptrs[0];
 
         /* Invalid off-curve R_i at even index (0), odd index (1), and odd tail (8 of n=9). */
         {
